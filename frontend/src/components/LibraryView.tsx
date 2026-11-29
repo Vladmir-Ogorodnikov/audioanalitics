@@ -242,6 +242,11 @@ export const LibraryView: React.FC<Props> = ({
                     value={speakers}
                     onChange={(e) => setSpeakers(e.target.value)}
                   />
+                  {speakers === "1" && diarize && (
+                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.4rem" }}>
+                      Один спикер: все реплики будут ему назначены без анализа голосов.
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="field-label">Приоритет</label>

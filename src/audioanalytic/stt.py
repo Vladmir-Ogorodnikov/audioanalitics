@@ -17,6 +17,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -233,12 +234,54 @@ _STAGE_ORDER = {
 }
 
 
+def _quantize_align_model(model: Any, metadata: dict, device: str, enabled: bool, say: Progress):
+    """На CPU квантуем линейные слои HF wav2vec2; неподдерживаемые модели не меняем."""
+    if device != "cpu" or not enabled or metadata.get("type") != "huggingface":
+        return model, False
+    try:
+        import torch
+        if not isinstance(model, torch.nn.Module):
+            return model, False
+        quantized = torch.ao.quantization.quantize_dynamic(
+            model, {torch.nn.Linear}, dtype=torch.qint8, inplace=False
+        )
+        say("Выравнивание: ускоренный CPU-режим INT8")
+        return quantized, True
+    except Exception as exc:
+        log.warning("INT8 выравниватель недоступен, использую стандартную модель: %s", exc)
+        say("INT8 выравниватель недоступен — используется стандартная модель")
+        return model, False
+
+
+def _accelerate_diarization(pipe: Any, device: str, ratio: float, say: Progress) -> bool:
+    """Увеличивает шаг окон в совместимых версиях pyannote, не разрезая запись на части."""
+    if device != "cpu" or not 0.1 < ratio <= 0.5:
+        return False
+    model = getattr(pipe, "model", None)
+    inference = getattr(model, "_segmentation", None)
+    try:
+        duration = float(inference.duration)
+        old_step = float(inference.step)
+        if duration <= 0 or old_step <= 0 or old_step / duration >= ratio:
+            return False
+        inference.step = duration * ratio
+        if hasattr(model, "segmentation_step"):
+            model.segmentation_step = ratio
+        say(f"Диаризация: шаг окон {ratio:.0%} (быстрый CPU-режим)")
+        return True
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def transcribe(
     audio_path: str | Path,
     cfg: SttConfig | None = None,
     progress: Progress | None = None,
 ) -> Transcript:
     cfg = cfg or SttConfig()
+    timings: dict[str, float] = {}
+    alignment_mode = "checkpoint_or_skipped"
+    diarization_mode = "checkpoint_or_skipped"
     say = progress or (lambda m: log.info(m))
     import whisperx
 
@@ -439,6 +482,7 @@ def transcribe(
         say("Речь не обнаружена — выравнивание пропущено")
         _save_ckpt("aligned", "Пустой набор сегментов")
     else:
+        align_started = time.monotonic()
         say("Выравнивание слов по таймкодам")
 
         def _load_align():
@@ -452,33 +496,43 @@ def transcribe(
                     ) from e
                 raise
 
-        align_key = ("align", id(whisperx), cfg.language, device)
+        def _load_optimized_align():
+            model, meta = _load_align()
+            model, optimized = _quantize_align_model(model, meta, device, cfg.align_int8, say)
+            return model, meta, optimized
+
+        align_key = ("align", id(whisperx), cfg.language, device, cfg.align_int8)
         if use_cache:
-            align_model, meta = GLOBAL_MODEL_CACHE.get_or_load(
-                align_key, _load_align, exclusive=exclusive_vram
+            align_model, meta, align_optimized = GLOBAL_MODEL_CACHE.get_or_load(
+                align_key, _load_optimized_align, exclusive=exclusive_vram
             )
         else:
-            align_model, meta = _load_align()
+            align_model, meta, align_optimized = _load_optimized_align()
 
         use_chunked_align = bool(step > 0 and duration > step)
         if use_chunked_align:
             say(f"Выравнивание по словам частями по {step:g} с")
 
-        def _chunk_of(s):
-            if not use_chunked_align:
-                return 0
-            mid = (float(s["start"]) + float(s["end"])) / 2.0
-            return int(mid // step)
-
         n_align_chunks = int(-(-duration // step)) if use_chunked_align else 1
+        n_align_chunks = max(n_align_chunks, 1)
+        buckets: list[list[dict[str, Any]]] = [[] for _ in range(n_align_chunks)]
+        for segment in result["segments"]:
+            mid = (float(segment["start"]) + float(segment["end"])) / 2.0
+            idx = max(0, min(n_align_chunks - 1, int(mid // step))) if use_chunked_align else 0
+            buckets[idx].append(segment)
         aligned_segments = []
         for i in range(max(n_align_chunks, 1)):
             off = min(i * step, duration) if use_chunked_align else 0.0
             hi = min(off + step, duration) if use_chunked_align else duration
             if not (hi > off):
                 break
+            part_segs = [dict(s, words=[dict(w) for w in s.get("words", [])])
+                         for s in buckets[i]]
+            # Сегменты на границе не обрезаются — включаем их полностью.
+            if part_segs:
+                off = max(0.0, min(off, min(float(s["start"]) for s in part_segs)))
+                hi = min(duration, max(hi, max(float(s["end"]) for s in part_segs)))
             piece = audio[..., int(off * 16_000): int(hi * 16_000)]
-            part_segs = [dict(s) for s in result["segments"] if _chunk_of(s) == i]
             for s in part_segs:
                 s["start"] = float(s["start"]) - off
                 s["end"] = max(float(s["end"]) - off, 0.0)
@@ -488,9 +542,23 @@ def transcribe(
                     if w.get("end") is not None:
                         w["end"] = float(w["end"]) - off
             if part_segs:
-                aligned_part = whisperx.align(
-                    part_segs, align_model, meta, piece, device, return_char_alignments=False
-                )
+                import copy
+                retry_segments = copy.deepcopy(part_segs) if align_optimized else None
+                try:
+                    aligned_part = whisperx.align(
+                        part_segs, align_model, meta, piece, device, return_char_alignments=False
+                    )
+                except Exception:
+                    if not align_optimized:
+                        raise
+                    log.exception("INT8 выравнивание не удалось, повторяю в FP32")
+                    say("INT8 выравнивание несовместимо — повторяю в стандартном режиме")
+                    GLOBAL_MODEL_CACHE.clear()
+                    align_model, meta = _load_align()
+                    align_optimized = False
+                    aligned_part = whisperx.align(
+                        retry_segments, align_model, meta, piece, device, return_char_alignments=False
+                    )
                 for s in aligned_part["segments"]:
                     s = dict(s)
                     s["start"] = float(s.get("start", 0)) + off
@@ -501,14 +569,18 @@ def transcribe(
                         if w.get("end") is not None:
                             w["end"] = float(w["end"]) + off
                     aligned_segments.append(s)
+            say(f"Выравнивание: часть {i + 1}/{n_align_chunks}")
             del piece, part_segs
             if not use_cache:
                 free_torch_memory()
         result["segments"] = sorted(aligned_segments, key=lambda s: s["start"])
+        alignment_mode = "int8" if align_optimized else "fp32"
         if not use_cache:
             del align_model
             free_torch_memory()
         ckpt.segments = list(result["segments"])
+        timings["alignment_sec"] = round(time.monotonic() - align_started, 2)
+        say(f"Выравнивание завершено за {timings['alignment_sec']:.1f} с")
         _save_ckpt("aligned", "Выравнивание по словам завершено")
 
     # 4. Диаризация
@@ -516,7 +588,18 @@ def transcribe(
         if _STAGE_ORDER.get(ckpt.stage, 0) >= _STAGE_ORDER["diarized"] and ckpt.segments:
             say("Диаризация пропущена — загружена из чекпоинта")
             result = {"segments": list(ckpt.segments), "language": cfg.language}
+        elif cfg.num_speakers == 1:
+            say("Указан один спикер — диаризация без анализа нескольких голосов")
+            for segment in result["segments"]:
+                segment["speaker"] = "SPEAKER_00"
+                for word in segment.get("words", []):
+                    word["speaker"] = "SPEAKER_00"
+            ckpt.segments = list(result["segments"])
+            _save_ckpt("diarized", "Один спикер указан пользователем; анализ голосов пропущен")
+            timings["diarization_sec"] = 0.0
+            diarization_mode = "single_speaker_assumed"
         else:
+            diar_started = time.monotonic()
             if not cfg.hf_token:
                 raise RuntimeError(
                     "Для диаризации нужен токен Hugging Face (переменная HF_TOKEN) и принятые "
@@ -526,7 +609,7 @@ def transcribe(
             say("Диаризация спикеров")
             from whisperx.diarize import DiarizationPipeline
 
-            diar_key = ("diarize", id(DiarizationPipeline), device)
+            diar_key = ("diarize", id(DiarizationPipeline), device, cfg.diarization_step)
             if use_cache:
                 pipe = GLOBAL_MODEL_CACHE.get_or_load(
                     diar_key,
@@ -535,6 +618,16 @@ def transcribe(
                 )
             else:
                 pipe = DiarizationPipeline(token=cfg.hf_token, device=device)
+
+            fast_diarization = _accelerate_diarization(pipe, device, cfg.diarization_step, say)
+            # Кэшированный объект уже мог быть настроен на предыдущей записи.
+            inf = getattr(getattr(pipe, "model", None), "_segmentation", None)
+            if device == "cpu" and inf is not None:
+                try:
+                    fast_diarization = fast_diarization or float(inf.step) / float(inf.duration) > 0.1
+                except (AttributeError, TypeError, ValueError, ZeroDivisionError):
+                    pass
+            diarization_mode = "fast_windows" if fast_diarization else "standard"
 
             # Если точное число спикеров не задано, ограничиваем кластеризацию 1..4 спикерами
             # (по ТЗ обычно 1–3 участника; это существенно ускоряет кластеризацию pyannote)
@@ -557,6 +650,8 @@ def transcribe(
                 del pipe
                 free_torch_memory()
             ckpt.segments = list(result["segments"])
+            timings["diarization_sec"] = round(time.monotonic() - diar_started, 2)
+            say(f"Диаризация завершена за {timings['diarization_sec']:.1f} с")
             _save_ckpt("diarized", "Диаризация спикеров завершена")
 
     say("Постобработка текста и сохранение")
@@ -565,6 +660,9 @@ def transcribe(
     tr.meta["preprocessed"] = bool(cfg.preprocess)
     tr.meta["model_used"] = model_name
     tr.meta["device_used"] = device
+    tr.meta["stage_timings_sec"] = timings
+    tr.meta["alignment_mode"] = alignment_mode
+    tr.meta["diarization_mode"] = diarization_mode
 
     if cfg.normalize_speakers:
         normalize_speaker_labels(tr)

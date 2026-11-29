@@ -59,6 +59,10 @@ class SttConfig:
     max_speakers: int | None = None
     num_speakers: int | None = None
     hf_token: str | None = field(default_factory=lambda: os.environ.get("HF_TOKEN"))
+    # На CPU допускается INT8-квантование выравнивателя; при несовместимости — FP32.
+    align_int8: bool = field(default_factory=lambda: os.environ.get("AUDIOANALYTIC_ALIGN_INT8", "1").lower() not in ("0", "false", "no"))
+    # 0.2 вместо 0.1 уменьшает число перекрывающихся окон pyannote; 0.1 — стандарт.
+    diarization_step: float = field(default_factory=lambda: float(os.environ.get("AUDIOANALYTIC_DIARIZATION_STEP", "0.2")))
 
     # FR-02: предобработка аудио (16 кГц, моно, -16 LUFS)
     preprocess: bool = True
@@ -148,10 +152,10 @@ class LlmConfig:
         default_factory=lambda: os.environ.get("LLM_API_KEY", "")
     )
     timeout_sec: float = field(
-        default_factory=lambda: float(os.environ.get("LLM_TIMEOUT_SEC", "120"))
+        default_factory=lambda: float(os.environ.get("LLM_TIMEOUT_SEC", "900"))
     )
     max_chunk_chars: int = field(
-        default_factory=lambda: int(os.environ.get("LLM_MAX_CHUNK_CHARS", "12000"))
+        default_factory=lambda: int(os.environ.get("LLM_MAX_CHUNK_CHARS", "4000"))
     )
     temperature: float = 0.15
 

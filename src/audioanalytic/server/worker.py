@@ -345,7 +345,7 @@ class QueueWorker:
 
         use_real_wx = mode == "whisperx" or (mode == "auto" and whisperx_available())
         if use_real_wx:
-            if cfg.diarize and not cfg.hf_token:
+            if cfg.diarize and not cfg.hf_token and cfg.num_speakers != 1:
                 cfg.diarize = False
             from ..stt import transcribe as run_whisperx
             from ..winfix import allow_pyannote_unpickling
@@ -364,6 +364,7 @@ class QueueWorker:
 
         # Спринт 2 (FR-05, FR-06): генерация структурированного конспекта через локальную LLM (или резервный контур)
         summary_data: SummaryData | None = None
+        summary_error: str | None = None
         if self.settings.auto_summarize and turns:
             with self.db_manager.SessionLocal() as s_db:
                 r = s_db.get(Recording, rec_id)
@@ -379,12 +380,18 @@ class QueueWorker:
                 GLOBAL_MODEL_CACHE.clear()
 
             known_terms = load_terms(terms_path) if terms_path.is_file() else []
-            summary_data = generate_summary_for_turns(
-                turns,
-                title=rec_title,
-                cfg=self.settings.llm,
-                known_terms=known_terms,
-            )
+            try:
+                summary_data = generate_summary_for_turns(
+                    turns,
+                    title=rec_title,
+                    cfg=self.settings.llm,
+                    known_terms=known_terms,
+                    require_llm=True,
+                )
+            except Exception as exc:
+                log.warning("Конспект записи #%s не сформирован: %s", rec_id, exc)
+                summary_error = str(exc)
+
 
         elapsed = round(time.monotonic() - t0, 2)
 
@@ -441,6 +448,9 @@ class QueueWorker:
 
             if summary_data is not None:
                 persist_summary(db, rec.id, summary_data)
+            elif rec.summary is not None:
+                # Старый конспект может относиться к другой версии транскрипта.
+                db.delete(rec.summary)
 
             rec.duration_sec = round(prep_dur, 2)
             rec.sample_rate = prep_sr
@@ -451,7 +461,8 @@ class QueueWorker:
             rec.stage_message = (
                 "Транскрибация и конспект готовы"
                 if summary_data is not None
-                else "Транскрибация и диаризация завершены"
+                else (f"Расшифровка готова, конспект не создан: {summary_error[:300]}"
+                      if summary_error else "Расшифровка готова")
             )
             rec.completed_at = datetime.now(timezone.utc)
             rec.processing_time_sec = elapsed
