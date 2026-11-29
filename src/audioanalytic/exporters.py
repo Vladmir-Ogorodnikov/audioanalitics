@@ -56,11 +56,11 @@ def build_markdown(
 
         theses = summary.get("theses") or []
         if theses:
-            lines.extend(["## 2. Основные тезисы", ""])
+            lines.extend(["## Конспект", ""])
             for th in theses:
                 tc = th.get("timecode_formatted") or f"[{fmt_ts(float(th.get('timecode_sec') or 0))}]"
                 rev = " *(требует сверки)*" if th.get("needs_review") else ""
-                lines.append(f"- **`{tc}`** — {th.get('text', '')}{rev}")
+                lines.extend([f"**`{tc}`**", "", f"{th.get('text', '')}{rev}", ""])
             lines.append("")
 
         concepts = summary.get("key_concepts") or []
@@ -156,9 +156,10 @@ def _w_p(runs: list[tuple[str, bool]], *, style: str = "", spacing_after: int = 
     for text_val, is_bold in runs:
         if not text_val:
             continue
-        safe = xml_escape(str(text_val))
+        safe_parts = [xml_escape(part) for part in str(text_val).split("\n")]
         rpr = "<w:rPr><w:b/></w:rPr>" if is_bold else ""
-        r_xml.append(f'<w:r>{rpr}<w:t xml:space="preserve">{safe}</w:t></w:r>')
+        content = '<w:br/>'.join(f'<w:t xml:space="preserve">{part}</w:t>' for part in safe_parts)
+        r_xml.append(f'<w:r>{rpr}{content}</w:r>')
     return f"<w:p>{ppr}{''.join(r_xml)}</w:p>"
 
 
@@ -185,12 +186,12 @@ def build_docx_bytes(
 
         theses = summary.get("theses") or []
         if theses:
-            paragraphs.append(_w_p([("2. Основные тезисы", True)], style="Heading1", spacing_after=100))
+            paragraphs.append(_w_p([("Конспект", True)], style="Heading1", spacing_after=100))
             for th in theses:
                 tc = th.get("timecode_formatted") or f"[{fmt_ts(float(th.get('timecode_sec') or 0))}]"
                 suffix = " (требует сверки)" if th.get("needs_review") else ""
                 paragraphs.append(
-                    _w_p([(f"• {tc} ", True), (f"{th.get('text', '')}{suffix}", False)], spacing_after=90)
+                    _w_p([(f"{tc} ", True), (f"{th.get('text', '')}{suffix}", False)], spacing_after=90)
                 )
 
         concepts = summary.get("key_concepts") or []

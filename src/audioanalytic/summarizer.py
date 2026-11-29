@@ -52,7 +52,7 @@ _SYSTEM_PROMPT_RU = (
     '    {"term": "Термин", "definition": "Краткое пояснение из лекции"}\n'
     "  ],\n"
     '  "theses": [\n'
-    '    {"timecode": "[00:01:15]", "text": "Ёмкий тезис лекции с сохранением сути"}\n'
+    '    {"timecode": "[00:01:15]", "text": "Название темы. Развёрнутое связное изложение, объяснение и пример из лекции."}\n'
     "  ],\n"
     '  "tasks_decisions": [\n'
     '    "Поставленная задача, домашнее задание, литература или орг. решение (если были в тексте)"\n'
@@ -68,10 +68,13 @@ _SYSTEM_PROMPT_RU = (
     "}\n"
     "Правила:\n"
     "1. В поле theses указывай реальные таймкоды [ЧЧ:ММ:СС] из начала соответствующих реплик.\n"
-    "2. Сделай подробный конспект: для каждой содержательной темы дай отдельный развёрнутый тезис "
-    "в несколько предложений, включи объяснения, связи, условия и примеры из лекции. "
-    "Количество тезисов выбирай по объёму материала, не пропускай важные темы. "
-    "Не копируй расшифровку целиком и не пересказывай дословно.\n"
+    "2. Поле theses — это основные разделы учебного конспекта, а не краткие тезисы. "
+    "По каждой теме напиши связное подробное изложение своими словами: сначала название темы, "
+    "затем 3–6 полных предложений, объясняющих определения, причинно-следственные связи, "
+    "порядок рассуждений, условия и примеры, если они есть во фрагменте. "
+    "Сохраняй конкретные факты, числа, формулы и оговорки из исходного текста. "
+    "Не ограничивайся одной короткой фразой на тему; число и объём разделов определяй по содержанию. "
+    "Не вставляй дословную расшифровку и не придумывай факты.\n"
     "3. Все дополнительные поля необязательны: если определений, заданий или вопросов нет, "
     "верни для них пустые массивы. Не придумывай содержание ради разделов.\n"
     "4. Пиши грамотным русским языком, без markdown-обёрток вокруг JSON."
@@ -420,25 +423,33 @@ def extract_academic_entities(
     }
 
 
-def _turns_to_prompt_chunks(turns: list[dict[str, Any]], max_chars: int = 12_000) -> list[str]:
-    """Форматирует реплики в строки ``[ЧЧ:ММ:СС] Спикер: текст`` и режет без разрыва реплик."""
-    lines = [
-        f"[{fmt_ts(float(u.get('start_sec') or 0.0))}] {u.get('speaker', 'Спикер 1')}: {u.get('text', '').strip()}"
-        for u in turns
-        if str(u.get("text", "")).strip()
-    ]
-    if not lines:
-        return []
+def _turns_to_prompt_chunks(turns: list[dict[str, Any]], max_chars: int = 4000) -> list[str]:
+    """Режет длинные реплики без потери текста, сохраняя исходный таймкод каждой части."""
+    limit = max(64, int(max_chars))
     chunks: list[str] = []
     buf: list[str] = []
     cur_len = 0
-    for ln in lines:
-        add = len(ln) + 1
-        if buf and cur_len + add > max_chars:
-            chunks.append("\n".join(buf))
-            buf, cur_len = [], 0
-        buf.append(ln)
-        cur_len += add
+    for u in turns:
+        text = str(u.get("text") or "").strip()
+        if not text:
+            continue
+        prefix = f"[{fmt_ts(float(u.get('start_sec') or 0.0))}] {u.get('speaker', 'Спикер 1')}: "
+        room = max(1, limit - len(prefix))
+        while text:
+            if len(text) <= room:
+                part, text = text, ""
+            else:
+                cut = text.rfind(" ", 0, room + 1)
+                if cut < room // 3:
+                    cut = room
+                part, text = text[:cut], text[cut:].lstrip()
+            line = prefix + part
+            add = len(line) + 1
+            if buf and cur_len + add > limit:
+                chunks.append("\n".join(buf))
+                buf, cur_len = [], 0
+            buf.append(line)
+            cur_len += add
     if buf:
         chunks.append("\n".join(buf))
     return chunks
@@ -492,9 +503,7 @@ def _normalize_llm_payload(
         )
 
     if not theses and turns:
-        # Гарантируем хотя бы базовые тезисы по репликам, если модель вернула пустой массив
-        fallback = build_extractive_summary(turns, known_terms=known_terms)
-        theses = fallback.theses
+        raise ValueError("Модель не вернула разделы конспекта; попробуйте создать его повторно.")
 
     tasks = [
         str(x).strip(" -•")
@@ -669,6 +678,8 @@ def generate_summary_for_turns(
     """Генерирует подробный конспект через локальную LLM (или резервный контур)."""
     cfg = cfg or LlmConfig()
     if not turns:
+        if require_llm:
+            raise ValueError("Нет распознанного текста для конспекта.")
         return build_extractive_summary([], title=title, known_terms=known_terms)
 
     probe = probe_llm_service(cfg)

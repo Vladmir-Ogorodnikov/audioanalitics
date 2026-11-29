@@ -437,6 +437,7 @@ export const PlayerView: React.FC<Props> = ({
           <div className="library-surface">
             <div className="empty-state" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.85rem" }}>
               <span>Конспект для этой записи ещё не создан.</span>
+              {recording.stage_message.includes("конспект не создан") && <span>{recording.stage_message}</span>}
               {tr && (
                 <button
                   type="button"
@@ -460,7 +461,7 @@ export const PlayerView: React.FC<Props> = ({
             {/* 2. Основные тезисы с кликабельными таймкодами */}
             {summary.theses.length > 0 && (
               <section>
-                <h3 className="summary-section-title">Основные тезисы</h3>
+                <h3 className="summary-section-title">Конспект</h3>
                 <ul className="summary-list">
                   {summary.theses.map((th) => (
                     <li key={th.id} className="thesis-row">
@@ -472,7 +473,7 @@ export const PlayerView: React.FC<Props> = ({
                       >
                         {fmtClock(th.timecode_sec)}
                       </button>
-                      <span>
+                      <span style={{ whiteSpace: "pre-wrap" }}>
                         {th.text}
                         {th.needs_review && (
                           <span className="review-badge" title="Низкое буквальное пересечение с репликами — рекомендуется сверка">

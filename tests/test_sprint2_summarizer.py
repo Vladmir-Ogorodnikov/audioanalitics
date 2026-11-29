@@ -269,7 +269,7 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
                 names = set(zf.namelist())
                 assert "word/document.xml" in names
                 xml_body = zf.read("word/document.xml").decode("utf-8")
-                assert "Основные тезисы" in xml_body
+                assert "Конспект" in xml_body
                 assert "Метод наименьших квадратов" in xml_body
                 assert "Полная расшифровка" not in xml_body
                 assert detail["transcript"]["utterances"][0]["text"] not in xml_body
@@ -337,7 +337,7 @@ def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
     monkeypatch.setattr(summarizer, "call_llm_json", fake_llm)
     turns = [{"start_sec": i, "end_sec": i + 1, "text": f"Подробный тезис номер {i + 1}. " + "слово " * 20}
              for i in range(15)]
-    result = summarizer.generate_summary_for_turns(turns, cfg=LlmConfig(max_chunk_chars=100), require_llm=True)
+    result = summarizer.generate_summary_for_turns(turns, cfg=LlmConfig(max_chunk_chars=180), require_llm=True)
     assert len(calls) == 15
     assert len(result.theses) == 15
     assert result.theses[-1].text == "Подробный тезис номер 15."
@@ -351,3 +351,34 @@ def test_probe_does_not_substitute_another_llm(monkeypatch):
     assert not info["reachable"]
     assert info["selected_model"] == "qwen2.5:3b"
     assert "не найдена" in info["note"]
+
+
+def test_long_single_turn_is_split_without_losing_words_and_with_source_timecodes():
+    from audioanalytic.summarizer import _turns_to_prompt_chunks
+    text = " ".join(f"слово{i}" for i in range(70))
+    chunks = _turns_to_prompt_chunks([{"start_sec": 123, "speaker": "Спикер 1", "text": text}], 100)
+    assert len(chunks) > 1
+    assert all(len(c) <= 100 for c in chunks)
+    assert all(c.startswith("[00:02:03] Спикер 1: ") for c in chunks)
+    assert " ".join(c.split(": ", 1)[1] for c in chunks) == text
+
+
+def test_docx_preserves_summary_paragraph_breaks():
+    from audioanalytic.exporters import build_docx_bytes, build_markdown
+    summary = {"goal": "Тема", "theses": [{"text": "Первый абзац.\n\nВторой абзац.", "timecode_sec": 0}]}
+    kwargs = dict(title="Тест", duration_sec=10, word_count=3, utterances=[], summary=summary)
+    with zipfile.ZipFile(io.BytesIO(build_docx_bytes(**kwargs))) as zf:
+        xml = zf.read("word/document.xml").decode("utf-8")
+    assert "Первый абзац." in xml and "Второй абзац." in xml and "<w:br/>" in xml
+    assert "Первый абзац.\n\nВторой абзац." in build_markdown(**kwargs)
+
+
+def test_empty_llm_output_is_not_presented_as_a_real_summary(monkeypatch):
+    from audioanalytic import summarizer
+    import pytest
+    monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {
+        "reachable": True, "selected_model": cfg.model, "note": "ok",
+    })
+    monkeypatch.setattr(summarizer, "call_llm_json", lambda *a, **kw: {"goal": "Тема", "theses": []})
+    with pytest.raises(ValueError, match="не вернула разделы"):
+        summarizer.generate_summary_for_turns([{"text": "Содержательный фрагмент лекции."}], require_llm=True)

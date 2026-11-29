@@ -232,3 +232,35 @@ def test_web_pipeline_uses_one_fast_model_and_summary_export_requires_summary(tm
         assert client.get(f"/api/v1/recordings/{rec_id}/export?format=docx").status_code == 409
         assert client.get(f"/api/v1/recordings/{rec_id}/export?format=md").status_code == 409
         assert "Уникальная реплика" in client.get(f"/api/v1/recordings/{rec_id}/export?format=txt").text
+
+
+def test_auto_summary_failure_keeps_transcript_and_reports_error(tmp_path, monkeypatch):
+    from audioanalytic.server import worker as worker_module
+    import importlib
+    app_module = importlib.import_module("audioanalytic.server.app")
+    from audioanalytic.models import Segment, Transcript
+
+    app, settings = make_test_app(tmp_path)
+    settings.auto_summarize = True
+    monkeypatch.setattr(worker_module, "simulate_transcription", lambda *a, **kw: Transcript(
+        language="ru", segments=[Segment(0.0, 4.0, "Исходная реплика для конспекта.", "Спикер 1")]))
+    def fail(*a, **kw):
+        assert kw.get("require_llm") is True
+        raise RuntimeError("Тестовая ошибка Ollama")
+    monkeypatch.setattr(worker_module, "generate_summary_for_turns", fail)
+    monkeypatch.setattr(app_module, "generate_summary_for_turns", fail)
+    with TestClient(app) as client:
+        wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1.0)
+        with wav.open("rb") as f:
+            response = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo"},
+                                   files={"file": ("test.wav", f, "audio/wav")})
+        rec_id = response.json()["id"]
+        assert app.state.worker.process_one()
+        detail = client.get(f"/api/v1/recordings/{rec_id}").json()
+        assert detail["status"] == "completed"
+        assert detail["summary"] is None
+        assert "Тестовая ошибка Ollama" in detail["stage_message"]
+        assert "Исходная реплика" in detail["transcript"]["utterances"][0]["text"]
+        manual = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={})
+        assert manual.status_code == 502
+        assert "Тестовая ошибка Ollama" in manual.json()["detail"]

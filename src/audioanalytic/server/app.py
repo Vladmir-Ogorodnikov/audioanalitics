@@ -826,7 +826,7 @@ def create_app(
                 title=rec.title,
                 cfg=llm_cfg,
                 known_terms=known_terms,
-                require_llm=bool(payload and payload.require_llm),
+                require_llm=True,
             )
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Не удалось сформировать конспект через LLM: {exc}") from exc
