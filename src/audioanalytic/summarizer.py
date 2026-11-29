@@ -68,8 +68,12 @@ _SYSTEM_PROMPT_RU = (
     "}\n"
     "Правила:\n"
     "1. В поле theses указывай реальные таймкоды [ЧЧ:ММ:СС] из начала соответствующих реплик.\n"
-    "2. Выдели от 3 до 8 ключевых тезисов и от 3 до 5 вопросов для самопроверки.\n"
-    "3. Если организационных задач или домашних заданий в записи не было, оставь tasks_decisions пустым списком [].\n"
+    "2. Сделай подробный конспект: для каждой содержательной темы дай отдельный развёрнутый тезис "
+    "в несколько предложений, включи объяснения, связи, условия и примеры из лекции. "
+    "Количество тезисов выбирай по объёму материала, не пропускай важные темы. "
+    "Не копируй расшифровку целиком и не пересказывай дословно.\n"
+    "3. Все дополнительные поля необязательны: если определений, заданий или вопросов нет, "
+    "верни для них пустые массивы. Не придумывай содержание ради разделов.\n"
     "4. Пиши грамотным русским языком, без markdown-обёрток вокруг JSON."
 )
 
@@ -171,15 +175,9 @@ def probe_llm_service(cfg: LlmConfig | None = None, *, timeout: float = 2.5) -> 
             error_note = error_note or str(exc)
 
     selected = cfg.model
-    if reachable and available:
-        exact = [m for m in available if m == cfg.model]
-        prefix = [m for m in available if m.split(":")[0] == cfg.model.split(":")[0]]
-        if exact:
-            selected = exact[0]
-        elif prefix:
-            selected = prefix[0]
-        else:
-            selected = available[0]
+    if reachable and (available or provider == "ollama") and cfg.model not in available:
+        reachable = False
+        error_note = f"модель {cfg.model} не найдена; установите её в Ollama"
 
     return {
         "reachable": reachable,
@@ -518,10 +516,10 @@ def _normalize_llm_payload(
     return SummaryData(
         model_name=model_name,
         goal=goal,
-        key_concepts=concepts[:12],
-        theses=theses[:12],
-        tasks_decisions=tasks[:10],
-        self_check_questions=questions[:8],
+        key_concepts=concepts,
+        theses=theses,
+        tasks_decisions=tasks,
+        self_check_questions=questions,
         entities=entities,
         used_fallback=False,
     )
@@ -631,6 +629,35 @@ def build_extractive_summary(
     )
 
 
+def _merge_partial_notes(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Сохраняет порядок фрагментов и удаляет только точные повторы."""
+    merged: dict[str, Any] = {"goal": "", "entities": {}}
+    for key in ("theses", "key_concepts", "tasks_decisions", "self_check_questions"):
+        merged[key] = []
+    seen: dict[str, set[str]] = {key: set() for key in merged if key not in ("goal", "entities")}
+    for part in parts:
+        if not merged["goal"] and part.get("goal"):
+            merged["goal"] = part["goal"]
+        for key in seen:
+            for value in part.get(key) or []:
+                if key == "theses" and isinstance(value, dict):
+                    fingerprint = str(value.get("text") or value.get("thesis") or "").strip().casefold()
+                elif key == "key_concepts" and isinstance(value, dict):
+                    fingerprint = json.dumps(value, ensure_ascii=False, sort_keys=True).casefold()
+                else:
+                    fingerprint = str(value).strip().casefold()
+                if fingerprint and fingerprint not in seen[key]:
+                    seen[key].add(fingerprint)
+                    merged[key].append(value)
+        for key, values in (part.get("entities") or {}).items():
+            if isinstance(values, list):
+                target = merged["entities"].setdefault(key, [])
+                for value in values:
+                    if value not in target:
+                        target.append(value)
+    return merged
+
+
 def generate_summary_for_turns(
     turns: list[dict[str, Any]],
     *,
@@ -639,7 +666,7 @@ def generate_summary_for_turns(
     known_terms: list[str] | None = None,
     require_llm: bool = False,
 ) -> SummaryData:
-    """Генерирует структурированный 5-раздельный конспект через локальную LLM (или резервный контур)."""
+    """Генерирует подробный конспект через локальную LLM (или резервный контур)."""
     cfg = cfg or LlmConfig()
     if not turns:
         return build_extractive_summary([], title=title, known_terms=known_terms)
@@ -669,40 +696,22 @@ def generate_summary_for_turns(
                 model_name=active_model,
             )
         else:
-            # Map-Reduce для длинных лекций (> max_chunk_chars)
-            partial_notes: list[str] = []
+            # Каждый фрагмент конспектируется один раз. Склейка без повторного
+            # прохода через LLM экономит время и не выбрасывает детали длинной лекции.
+            partial_notes: list[dict[str, Any]] = []
             for idx, ch in enumerate(chunks, start=1):
-                part_json = call_llm_json(
+                partial_notes.append(call_llm_json(
                     [
                         {"role": "system", "content": _SYSTEM_PROMPT_RU},
-                        {
-                            "role": "user",
-                            "content": (
-                                f"Название записи: «{title}» (фрагмент {idx} из {len(chunks)}).\n"
-                                f"Выдели ключевые понятия, тезисы с точными таймкодами [ЧЧ:ММ:СС] и задачи:\n\n{ch}"
-                            ),
-                        },
+                        {"role": "user", "content": (
+                            f"Название записи: «{title}» (фрагмент {idx} из {len(chunks)}).\n"
+                            f"Подробно законспектируй этот фрагмент, сохрани таймкоды:\n\n{ch}"
+                        )},
                     ],
                     cfg,
                     model_name=active_model,
-                )
-                partial_notes.append(json.dumps(part_json, ensure_ascii=False))
-
-            synth_prompt = (
-                f"Название лекции: «{title or 'Академическая лекция'}».\n"
-                "Ниже приведены структурированные выжимки последовательных частей одной лекции. "
-                "Объедини их в единый итоговый конспект по всем 5 разделам без дублирования, "
-                "сохранив точные таймкоды [ЧЧ:ММ:СС] у тезисов:\n\n"
-                + "\n\n".join(partial_notes)
-            )
-            raw_json = call_llm_json(
-                [
-                    {"role": "system", "content": _SYSTEM_PROMPT_RU},
-                    {"role": "user", "content": synth_prompt},
-                ],
-                cfg,
-                model_name=active_model,
-            )
+                ))
+            raw_json = _merge_partial_notes(partial_notes)
 
         return _normalize_llm_payload(raw_json, turns, model_name=active_model, known_terms=known_terms)
     except Exception as exc:

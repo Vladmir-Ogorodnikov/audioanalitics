@@ -286,15 +286,15 @@ class QueueWorker:
                 or (self.settings.data_dir / "checkpoints" / f"rec_{rec.id}.ckpt.json")
             )
             rec.preprocessed_path = str(prep_path)
+            rec.speed_preset = "fast"  # обновляем также старые записи из очереди
             rec.checkpoint_path = str(ckpt_path)
             db.commit()
 
             terms_path = self.settings.data_dir / "dictionaries" / "terms.txt"
             badwords_path = self.settings.data_dir / "dictionaries" / "badwords.txt"
-            preset = getattr(rec, "speed_preset", None) or "auto"
+            # В веб-конвейере одна модель для CPU и GPU; старые пресеты не влияют на неё.
             cfg = SttConfig.from_preset(
-                preset,
-                low_vram=bool(rec.low_vram),
+                "fast",
                 keep_models_warm=not bool(rec.low_vram),
                 language=rec.language or "ru",
                 diarize=bool(rec.diarize_enabled),

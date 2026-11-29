@@ -174,20 +174,21 @@ export const PlayerView: React.FC<Props> = ({
         </div>
 
         <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-          <a
-            className="btn btn-primary btn-sm"
-            href={`/api/v1/recordings/${recording.id}/export?format=docx`}
-            download
-          >
-            DOCX
-          </a>
-          <a
-            className="btn btn-ghost btn-sm"
-            href={`/api/v1/recordings/${recording.id}/export?format=md`}
-            download
-          >
-            MD
-          </a>
+          {(["docx", "md"] as const).map((format) => summary ? (
+            <a
+              key={format}
+              className="btn btn-ghost btn-sm"
+              href={`/api/v1/recordings/${recording.id}/export?format=${format}`}
+              title="Скачать конспект"
+              download
+            >
+              {format.toUpperCase()}
+            </a>
+          ) : (
+            <button key={format} type="button" className="btn btn-ghost btn-sm" disabled title="Сначала создайте конспект">
+              {format.toUpperCase()}
+            </button>
+          ))}
           <a
             className="btn btn-ghost btn-sm"
             href={`/api/v1/recordings/${recording.id}/export?format=txt`}
@@ -499,23 +500,16 @@ export const PlayerView: React.FC<Props> = ({
               </section>
             )}
 
-            {/* 4. Задачи и решения */}
-            <section>
-              <h3 className="summary-section-title">Задачи и решения</h3>
-              {summary.tasks_decisions.length > 0 ? (
+            {summary.tasks_decisions.length > 0 && (
+              <section>
+                <h3 className="summary-section-title">Задачи и решения</h3>
                 <ul className="summary-list">
                   {summary.tasks_decisions.map((t, idx) => (
-                    <li key={idx} style={{ lineHeight: 1.6, fontSize: "0.94rem" }}>
-                      • {t}
-                    </li>
+                    <li key={idx} style={{ lineHeight: 1.6, fontSize: "0.94rem" }}>{t}</li>
                   ))}
                 </ul>
-              ) : (
-                <div style={{ fontSize: "0.9rem", color: "var(--text-muted)" }}>
-                  Организационных поручений в записи не зафиксировано.
-                </div>
-              )}
-            </section>
+              </section>
+            )}
 
             {/* 5. Вопросы для самопроверки */}
             {summary.self_check_questions.length > 0 && (
