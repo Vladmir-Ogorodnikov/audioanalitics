@@ -378,7 +378,7 @@ def create_app(
             diarize_enabled=diarize,
             low_vram=low_vram,
             pipeline_mode=pipeline_mode if pipeline_mode in ("auto", "whisperx", "demo") else "auto",
-            speed_preset=speed_preset if speed_preset in ("auto", "fast", "balanced", "accurate") else "auto",
+            speed_preset="fast",  # legacy input retained for API compatibility; web uses one model
         )
         db.add(rec)
         db.flush()
@@ -871,6 +871,10 @@ def create_app(
         sum_out = _build_summary_out(rec.summary)
         sum_dict = sum_out.model_dump(mode="json") if sum_out is not None else None
 
+        if format in ("md", "docx") and sum_dict is None:
+            raise HTTPException(status_code=409, detail="Конспект ещё не сформирован. Сначала создайте конспект.")
+
+
         log_audit_event(
             db,
             "export",
@@ -938,7 +942,7 @@ def create_app(
             duration_sec=rec.duration_sec,
             word_count=tr.word_count,
             utterances=utt_dicts,
-            summary=sum_dict,
+            summary=None,
         )
         return PlainTextResponse(
             content=txt_body,

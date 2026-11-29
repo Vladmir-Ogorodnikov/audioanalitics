@@ -202,3 +202,33 @@ def test_end_to_end_sprint1_api_workflow(tmp_path: Path):
 
         retry_res = client.post(f"/api/v1/recordings/{low_id}/retry")
         assert retry_res.status_code == 200
+
+
+def test_web_pipeline_uses_one_fast_model_and_summary_export_requires_summary(tmp_path, monkeypatch):
+    from audioanalytic.server import worker as worker_module
+    from audioanalytic.models import Segment, Transcript
+
+    app, settings = make_test_app(tmp_path)
+    settings.auto_summarize = False
+    captured = []
+
+    def fake_transcribe(path, cfg, progress):
+        captured.append(cfg)
+        return Transcript(language="ru", segments=[Segment(0.0, 4.0, "Уникальная реплика лекции.", "Спикер 1")])
+
+    monkeypatch.setattr(worker_module, "simulate_transcription", fake_transcribe)
+    with TestClient(app) as client:
+        wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1.0)
+        with wav.open("rb") as f:
+            response = client.post("/api/v1/recordings/upload", data={
+                "speed_preset": "accurate", "low_vram": "true", "pipeline_mode": "demo",
+            }, files={"file": ("test.wav", f, "audio/wav")})
+        assert response.status_code == 200
+        rec_id = response.json()["id"]
+        assert app.state.worker.process_one()
+        assert client.get(f"/api/v1/recordings/{rec_id}").json()["status"] == "completed"
+        assert captured[0].model == "small"
+        assert captured[0].beam_size == 1
+        assert client.get(f"/api/v1/recordings/{rec_id}/export?format=docx").status_code == 409
+        assert client.get(f"/api/v1/recordings/{rec_id}/export?format=md").status_code == 409
+        assert "Уникальная реплика" in client.get(f"/api/v1/recordings/{rec_id}/export?format=txt").text

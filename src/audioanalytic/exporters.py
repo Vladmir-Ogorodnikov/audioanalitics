@@ -38,7 +38,7 @@ def build_markdown(
     utterances: list[dict[str, Any]],
     summary: dict[str, Any] | None = None,
 ) -> str:
-    """Формирует структурированный Markdown-документ (конспект + полная расшифровка)."""
+    """Формирует конспект в Markdown без полной расшифровки."""
     lines: list[str] = [
         f"# {title}",
         "",
@@ -71,13 +71,11 @@ def build_markdown(
             lines.append("")
 
         tasks = summary.get("tasks_decisions") or []
-        lines.extend(["## 4. Задачи и организационные решения", ""])
         if tasks:
+            lines.extend(["## 4. Задачи и организационные решения", ""])
             for t in tasks:
                 lines.append(f"- {t}")
-        else:
-            lines.append("_Организационных поручений не зафиксировано._")
-        lines.append("")
+            lines.append("")
 
         questions = summary.get("self_check_questions") or []
         if questions:
@@ -96,14 +94,6 @@ def build_markdown(
             ent_parts.append("**Даты:** " + ", ".join(entities["dates"]))
         if ent_parts:
             lines.extend(["### Упомянутые сущности", ""] + [f"- {p}" for p in ent_parts] + [""])
-
-        lines.extend(["---", ""])
-
-    lines.extend(["## Полная расшифровка", ""])
-    for u in utterances:
-        tc = fmt_ts(float(u.get("start_sec") or 0.0))
-        lines.append(f"**[{tc}] {u.get('speaker', 'Спикер 1')}:** {u.get('text', '')}")
-        lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -215,26 +205,16 @@ def build_docx_bytes(
                 )
 
         tasks = summary.get("tasks_decisions") or []
-        paragraphs.append(_w_p([("4. Задачи и организационные решения", True)], style="Heading1", spacing_after=100))
         if tasks:
+            paragraphs.append(_w_p([("4. Задачи и организационные решения", True)], style="Heading1", spacing_after=100))
             for t in tasks:
                 paragraphs.append(_w_p([(f"• {t}", False)], spacing_after=80))
-        else:
-            paragraphs.append(_w_p([("Организационных поручений не зафиксировано.", False)], spacing_after=140))
 
         questions = summary.get("self_check_questions") or []
         if questions:
             paragraphs.append(_w_p([("5. Вопросы для самопроверки", True)], style="Heading1", spacing_after=100))
             for idx, q in enumerate(questions, start=1):
                 paragraphs.append(_w_p([(f"{idx}. {q}", False)], spacing_after=80))
-
-    paragraphs.append(_w_p([("Полная расшифровка", True)], style="Heading1", spacing_after=140))
-    for u in utterances:
-        tc = fmt_ts(float(u.get("start_sec") or 0.0))
-        spk = str(u.get("speaker") or "Спикер 1")
-        paragraphs.append(
-            _w_p([(f"[{tc}] {spk}: ", True), (str(u.get("text") or ""), False)], spacing_after=100)
-        )
 
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

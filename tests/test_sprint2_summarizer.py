@@ -150,7 +150,7 @@ def test_ollama_probe_summarization_grounding_and_map_reduce():
             cfg=cfg,
             known_terms=["метод наименьших квадратов", "гомоскедастичность"],
         )
-        assert len(_FakeOllamaHandler.calls) >= 2  # map по чанкам + финальный синтез
+        assert len(_FakeOllamaHandler.calls) == 3  # по одному вызову на каждый фрагмент, без финального синтеза
         assert summary.model_name == "qwen2.5:3b"
         assert summary.used_fallback is False
         assert "наименьших квадратов" in summary.goal.lower()
@@ -254,6 +254,8 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
             assert md_res.status_code == 200
             assert "## 1. Цель и тема занятия" in md_res.text
             assert "Метод наименьших квадратов" in md_res.text
+            assert "Полная расшифровка" not in md_res.text
+            assert detail["transcript"]["utterances"][0]["text"] not in md_res.text
 
             # Экспорт субтитров SRT
             srt_res = client.get(f"/api/v1/recordings/{rec_id}/export?format=srt")
@@ -269,6 +271,12 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
                 xml_body = zf.read("word/document.xml").decode("utf-8")
                 assert "Основные тезисы" in xml_body
                 assert "Метод наименьших квадратов" in xml_body
+                assert "Полная расшифровка" not in xml_body
+                assert detail["transcript"]["utterances"][0]["text"] not in xml_body
+
+            txt_res = client.get(f"/api/v1/recordings/{rec_id}/export?format=txt")
+            assert detail["transcript"]["utterances"][0]["text"] in txt_res.text
+            assert "КОНСПЕКТ ЗАНЯТИЯ" not in txt_res.text
     finally:
         srv.shutdown()
 
@@ -307,3 +315,39 @@ def test_ground_and_verify_thesis_snaps_out_of_range_timestamp():
     assert sec == 12.0
     assert conf >= 0.70
     assert review is False
+
+
+def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
+    from audioanalytic import summarizer
+
+    calls = []
+    monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {
+        "reachable": True, "selected_model": cfg.model, "note": "ok",
+    })
+
+    def fake_llm(messages, cfg, *, model_name):
+        calls.append(messages)
+        n = len(calls)
+        return {
+            "goal": "Разбор лекции",
+            "theses": [{"timecode": f"[00:00:{n:02d}]", "text": f"Подробный тезис номер {n}."}],
+            "key_concepts": [], "tasks_decisions": [], "self_check_questions": [], "entities": {},
+        }
+
+    monkeypatch.setattr(summarizer, "call_llm_json", fake_llm)
+    turns = [{"start_sec": i, "end_sec": i + 1, "text": f"Подробный тезис номер {i + 1}. " + "слово " * 20}
+             for i in range(15)]
+    result = summarizer.generate_summary_for_turns(turns, cfg=LlmConfig(max_chunk_chars=100), require_llm=True)
+    assert len(calls) == 15
+    assert len(result.theses) == 15
+    assert result.theses[-1].text == "Подробный тезис номер 15."
+    assert all("подробн" in call[0]["content"].lower() for call in calls)
+
+
+def test_probe_does_not_substitute_another_llm(monkeypatch):
+    from audioanalytic import summarizer
+    monkeypatch.setattr(summarizer, "_http_json", lambda *a, **kw: {"models": [{"name": "other:latest"}]})
+    info = summarizer.probe_llm_service(LlmConfig(model="qwen2.5:3b"))
+    assert not info["reachable"]
+    assert info["selected_model"] == "qwen2.5:3b"
+    assert "не найдена" in info["note"]

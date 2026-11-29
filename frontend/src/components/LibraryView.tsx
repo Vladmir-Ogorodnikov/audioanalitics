@@ -69,7 +69,6 @@ export const LibraryView: React.FC<Props> = ({
   const [speakers, setSpeakers] = useState("");
   const [diarize, setDiarize] = useState(true);
   const [priority, setPriority] = useState(2);
-  const [speedPreset, setSpeedPreset] = useState("auto");
   const [busy, setBusy] = useState(false);
 
   const pickFile = (picked: File | null) => {
@@ -91,7 +90,6 @@ export const LibraryView: React.FC<Props> = ({
       fd.append("priority", String(priority));
       if (speakers.trim()) fd.append("num_speakers", speakers.trim());
       fd.append("diarize", String(diarize));
-      fd.append("speed_preset", speedPreset);
       await api.uploadRecording(fd);
       setFile(null);
       setTitle("");
@@ -233,18 +231,6 @@ export const LibraryView: React.FC<Props> = ({
 
             {showOptions && (
               <div className="options-grid">
-                <div>
-                  <label className="field-label">Скорость и модель</label>
-                  <select
-                    className="select"
-                    value={speedPreset}
-                    onChange={(e) => setSpeedPreset(e.target.value)}
-                  >
-                    <option value="auto">Авто (быстро и точно)</option>
-                    <option value="fast">Максимальная скорость (small)</option>
-                    <option value="accurate">Максимум качества (large-v3)</option>
-                  </select>
-                </div>
                 <div>
                   <label className="field-label">Число спикеров</label>
                   <input
