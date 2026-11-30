@@ -68,6 +68,7 @@ export const LibraryView: React.FC<Props> = ({
   const [showOptions, setShowOptions] = useState(false);
   const [speakers, setSpeakers] = useState("");
   const [diarize, setDiarize] = useState(true);
+  const [alignWords, setAlignWords] = useState(true);
   const [priority, setPriority] = useState(2);
   const [busy, setBusy] = useState(false);
 
@@ -90,6 +91,7 @@ export const LibraryView: React.FC<Props> = ({
       fd.append("priority", String(priority));
       if (speakers.trim()) fd.append("num_speakers", speakers.trim());
       fd.append("diarize", String(diarize));
+      fd.append("align_words", String(alignWords));
       await api.uploadRecording(fd);
       setFile(null);
       setTitle("");
@@ -269,6 +271,15 @@ export const LibraryView: React.FC<Props> = ({
                     />
                     Разделять по спикерам
                   </label>
+                </div>
+                <div>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.86rem", cursor: "pointer" }}>
+                    <input type="checkbox" checked={alignWords} onChange={(e) => setAlignWords(e.target.checked)} />
+                    Точные таймкоды слов
+                  </label>
+                  <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>
+                    Если выключить, обработка может быть быстрее, но подсветки отдельных слов не будет. Таймкоды реплик сохранятся; разделение спикеров может стать менее точным.
+                  </div>
                 </div>
               </div>
             )}
