@@ -22,6 +22,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -66,6 +67,7 @@ class Recording(Base):
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="ru")
     requested_speakers: Mapped[int | None] = mapped_column(Integer, nullable=True)
     diarize_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    align_words: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     low_vram: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     pipeline_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
     speed_preset: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")

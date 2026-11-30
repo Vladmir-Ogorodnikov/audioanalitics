@@ -260,7 +260,49 @@ def test_auto_summary_failure_keeps_transcript_and_reports_error(tmp_path, monke
         assert detail["status"] == "completed"
         assert detail["summary"] is None
         assert "Тестовая ошибка Ollama" in detail["stage_message"]
+        assert detail["transcript"]["meta"]["stage_timings_sec"]["summary_sec"] >= 0
         assert "Исходная реплика" in detail["transcript"]["utterances"][0]["text"]
         manual = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={})
         assert manual.status_code == 502
         assert "Тестовая ошибка Ollama" in manual.json()["detail"]
+
+
+def test_upload_alignment_setting_is_persisted_and_passed_to_worker(tmp_path, monkeypatch):
+    import audioanalytic.server.worker as worker_module
+    from audioanalytic.models import Segment, Transcript
+    app, settings = make_test_app(tmp_path)
+    settings.auto_summarize = False
+    seen = []
+    def fake_transcribe(path, cfg, progress):
+        seen.append(cfg.align_words)
+        return Transcript(language="ru", segments=[Segment(0, 1, "Тестовая запись", "Спикер 1")])
+    monkeypatch.setattr(worker_module, "simulate_transcription", fake_transcribe)
+    with TestClient(app) as client:
+        wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1)
+        with wav.open("rb") as f:
+            up = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo", "align_words": "false"},
+                             files={"file": ("sample.wav", f, "audio/wav")})
+        assert up.status_code == 200
+        rec_id = up.json()["id"]
+        assert client.get(f"/api/v1/recordings/{rec_id}").json()["align_words"] is False
+        assert app.state.worker.process_one()
+        assert seen == [False]
+
+
+def test_existing_sqlite_database_gets_alignment_default(tmp_path, monkeypatch):
+    from sqlalchemy import inspect, text
+    from audioanalytic.server.database import DatabaseManager
+    settings = ServerSettings(data_dir=tmp_path, database_url=f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    monkeypatch.setenv("DATABASE_URL", settings.database_url)
+    cfg = AlembicConfig("alembic.ini")
+    command.upgrade(cfg, "0002_speed_preset")
+    db = DatabaseManager(settings)
+    assert "align_words" not in {c["name"] for c in inspect(db.engine).get_columns("recordings")}
+    with db.engine.begin() as conn:
+        conn.execute(text("INSERT INTO recordings (title, original_filename, file_format, original_path, created_at) "
+                          "VALUES ('Старая', 'old.wav', 'wav', 'old.wav', CURRENT_TIMESTAMP)"))
+    db.init_db()
+    assert "align_words" in {c["name"] for c in inspect(db.engine).get_columns("recordings")}
+    with db.engine.begin() as conn:
+        assert conn.execute(text("SELECT align_words FROM recordings")).scalar_one() == 1
+    command.upgrade(cfg, "head")  # Alembic безопасно работает после автомиграции

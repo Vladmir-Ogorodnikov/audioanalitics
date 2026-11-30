@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Generator
 
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ..config import ServerSettings
 from .db_models import Base, ModelRegistryEntry
+
+log = logging.getLogger(__name__)
 
 DEFAULT_ACADEMIC_TERMS = [
     "# Академический словарь терминов (редактируется пользователем, п. 4.10 ТЗ)",
@@ -184,8 +187,12 @@ class DatabaseManager:
                     conn.execute(
                         text("ALTER TABLE recordings ADD COLUMN speed_preset VARCHAR(32) NOT NULL DEFAULT 'auto'")
                     )
+            if "align_words" not in cols:
+                with self.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE recordings ADD COLUMN align_words BOOLEAN NOT NULL DEFAULT TRUE"))
         except Exception:
-            pass
+            log.exception("Не удалось обновить схему записей")
+            raise
         if self.is_postgres:
             # Штатный полнотекстовый поиск СУБД PostgreSQL 15+ для русского языка (табл. 18, FR-08)
             with self.engine.begin() as conn:

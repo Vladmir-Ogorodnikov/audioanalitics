@@ -312,6 +312,7 @@ def create_app(
         priority: int = Form(default=2),
         num_speakers: int | None = Form(default=None),
         diarize: bool = Form(default=True),
+        align_words: bool = Form(default=True),
         low_vram: bool = Form(default=False),
         pipeline_mode: str = Form(default="auto"),
         speed_preset: str = Form(default="auto"),
@@ -376,6 +377,7 @@ def create_app(
             language="ru",
             requested_speakers=num_speakers if (num_speakers and num_speakers > 0) else None,
             diarize_enabled=diarize,
+            align_words=align_words,
             low_vram=low_vram,
             pipeline_mode=pipeline_mode if pipeline_mode in ("auto", "whisperx", "demo") else "auto",
             speed_preset="fast",  # legacy input retained for API compatibility; web uses one model
@@ -568,6 +570,7 @@ def create_app(
             language=rec.language,
             requested_speakers=rec.requested_speakers,
             diarize_enabled=rec.diarize_enabled,
+            align_words=rec.align_words,
             low_vram=rec.low_vram,
             pipeline_mode=rec.pipeline_mode,
             speed_preset=getattr(rec, "speed_preset", "auto") or "auto",

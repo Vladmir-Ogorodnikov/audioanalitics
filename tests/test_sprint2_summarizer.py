@@ -237,6 +237,10 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
             assert detail["summary"] is not None
             assert detail["summary"]["model_name"] == "qwen2.5:3b"
             assert len(detail["summary"]["theses"]) == 2
+            assert detail["transcript"]["meta"]["stage_timings_sec"]["summary_sec"] >= 0
+            diagnostics = detail["transcript"]["meta"]["summary_diagnostics"]
+            assert diagnostics["chunk_count"] == len(diagnostics["requests"])
+            assert all(call["success"] for call in diagnostics["requests"])
 
             # Поиск находит запись даже по слову из сгенерированного конспекта (FR-08)
             found = client.get("/api/v1/recordings", params={"q": "тахионов"}).json()
@@ -382,3 +386,24 @@ def test_empty_llm_output_is_not_presented_as_a_real_summary(monkeypatch):
     monkeypatch.setattr(summarizer, "call_llm_json", lambda *a, **kw: {"goal": "Тема", "theses": []})
     with pytest.raises(ValueError, match="не вернула разделы"):
         summarizer.generate_summary_for_turns([{"text": "Содержательный фрагмент лекции."}], require_llm=True)
+
+
+def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
+    from audioanalytic import summarizer
+    monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {"reachable": True, "selected_model": cfg.model})
+    monkeypatch.setattr(summarizer, "call_llm_json", lambda *a, **kw: {"theses": [{"text": "Тема"}]})
+    diag = {}
+    summarizer.generate_summary_for_turns([{"text": "Секретная информация"}], require_llm=True, diagnostics=diag)
+    assert diag["chunk_count"] == 1
+    assert diag["requests"][0]["chunk"] == 1
+    assert diag["requests"][0]["duration_sec"] >= 0
+    assert diag["requests"][0]["success"] is True
+    assert "Секретная информация" not in str(diag)
+    def fail(*a, **kw):
+        raise RuntimeError("failure")
+    monkeypatch.setattr(summarizer, "call_llm_json", fail)
+    diag = {}
+    import pytest
+    with pytest.raises(RuntimeError):
+        summarizer.generate_summary_for_turns([{"text": "Секрет"}], require_llm=True, diagnostics=diag)
+    assert diag["requests"][0]["success"] is False

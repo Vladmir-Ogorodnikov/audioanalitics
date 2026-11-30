@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -674,6 +675,7 @@ def generate_summary_for_turns(
     cfg: LlmConfig | None = None,
     known_terms: list[str] | None = None,
     require_llm: bool = False,
+    diagnostics: dict[str, Any] | None = None,
 ) -> SummaryData:
     """Генерирует подробный конспект через локальную LLM (или резервный контур)."""
     cfg = cfg or LlmConfig()
@@ -691,6 +693,21 @@ def generate_summary_for_turns(
 
     active_model = str(probe["selected_model"] or cfg.model)
     chunks = _turns_to_prompt_chunks(turns, max_chars=cfg.max_chunk_chars)
+    if diagnostics is not None:
+        diagnostics.update(chunk_count=len(chunks), requests=[])
+
+    def timed_call(messages: list[dict[str, str]], index: int) -> dict[str, Any]:
+        started = time.monotonic()
+        success = False
+        try:
+            result = call_llm_json(messages, cfg, model_name=active_model)
+            success = True
+            return result
+        finally:
+            duration = round(time.monotonic() - started, 2)
+            if diagnostics is not None:
+                diagnostics["requests"].append({"chunk": index, "duration_sec": duration, "success": success})
+            log.info("LLM: фрагмент %d/%d, %.2f с, успех=%s", index, len(chunks), duration, success)
 
     try:
         if len(chunks) == 1:
@@ -698,20 +715,19 @@ def generate_summary_for_turns(
                 f"Название записи: «{title or 'Академическая запись'}».\n\n"
                 f"Расшифровка с таймкодами:\n{chunks[0]}"
             )
-            raw_json = call_llm_json(
+            raw_json = timed_call(
                 [
                     {"role": "system", "content": _SYSTEM_PROMPT_RU},
                     {"role": "user", "content": user_prompt},
                 ],
-                cfg,
-                model_name=active_model,
+                1,
             )
         else:
             # Каждый фрагмент конспектируется один раз. Склейка без повторного
             # прохода через LLM экономит время и не выбрасывает детали длинной лекции.
             partial_notes: list[dict[str, Any]] = []
             for idx, ch in enumerate(chunks, start=1):
-                partial_notes.append(call_llm_json(
+                partial_notes.append(timed_call(
                     [
                         {"role": "system", "content": _SYSTEM_PROMPT_RU},
                         {"role": "user", "content": (
@@ -719,8 +735,7 @@ def generate_summary_for_turns(
                             f"Подробно законспектируй этот фрагмент, сохрани таймкоды:\n\n{ch}"
                         )},
                     ],
-                    cfg,
-                    model_name=active_model,
+                    idx,
                 ))
             raw_json = _merge_partial_notes(partial_notes)
 

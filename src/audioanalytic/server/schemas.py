@@ -102,6 +102,7 @@ class RecordingDetailOut(RecordingSummaryItem):
     language: str
     requested_speakers: int | None = None
     diarize_enabled: bool
+    align_words: bool = True
     low_vram: bool
     pipeline_mode: str
     speed_preset: str = "auto"

@@ -298,6 +298,7 @@ class QueueWorker:
                 keep_models_warm=not bool(rec.low_vram),
                 language=rec.language or "ru",
                 diarize=bool(rec.diarize_enabled),
+                align_words=bool(rec.align_words),
                 num_speakers=rec.requested_speakers,
                 preprocess=True,
                 preprocessed_path=str(prep_path),
@@ -380,6 +381,8 @@ class QueueWorker:
                 GLOBAL_MODEL_CACHE.clear()
 
             known_terms = load_terms(terms_path) if terms_path.is_file() else []
+            summary_started = time.monotonic()
+            summary_diagnostics: dict = {}
             try:
                 summary_data = generate_summary_for_turns(
                     turns,
@@ -387,11 +390,14 @@ class QueueWorker:
                     cfg=self.settings.llm,
                     known_terms=known_terms,
                     require_llm=True,
+                    diagnostics=summary_diagnostics,
                 )
             except Exception as exc:
                 log.warning("Конспект записи #%s не сформирован: %s", rec_id, exc)
                 summary_error = str(exc)
-
+            finally:
+                transcript.meta.setdefault("stage_timings_sec", {})["summary_sec"] = round(time.monotonic() - summary_started, 2)
+                transcript.meta["summary_diagnostics"] = summary_diagnostics
 
         elapsed = round(time.monotonic() - t0, 2)
 
