@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { api } from "../api";
+import { formatMoscowDate } from "../date";
 import type { RecordingSummary } from "../types";
 
 interface Props {
@@ -20,19 +21,6 @@ function fmtDuration(sec: number): string {
   return h > 0
     ? `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
     : `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-}
-
-function fmtDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleDateString("ru-RU", {
-      day: "numeric",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return "";
-  }
 }
 
 function renderStatus(rec: RecordingSummary) {
@@ -348,7 +336,7 @@ export const LibraryView: React.FC<Props> = ({
                     <span>{fmtDuration(rec.duration_sec)}</span>
                     {rec.word_count > 0 && <span>· {rec.word_count} слов</span>}
                     <span>· {rec.file_format.toUpperCase()}</span>
-                    {rec.created_at && <span>· {fmtDate(rec.created_at)}</span>}
+                    {rec.created_at && <span title="Дата и время добавления записи, московское время">· {formatMoscowDate(rec.created_at)}</span>}
                     {isRunning && rec.estimated_wait_sec !== null && (
                       <span>· осталось ~{Math.ceil(rec.estimated_wait_sec)} с</span>
                     )}

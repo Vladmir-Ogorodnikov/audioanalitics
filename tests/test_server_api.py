@@ -306,3 +306,26 @@ def test_existing_sqlite_database_gets_alignment_default(tmp_path, monkeypatch):
     with db.engine.begin() as conn:
         assert conn.execute(text("SELECT align_words FROM recordings")).scalar_one() == 1
     command.upgrade(cfg, "head")  # Alembic безопасно работает после автомиграции
+
+
+def test_recording_dates_expose_sqlite_utc_and_preserve_aware_instants(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from audioanalytic.server.schemas import RecordingSummaryItem
+
+    app, _ = make_test_app(tmp_path)
+    with TestClient(app) as client:
+        rec_id = client.post("/api/v1/recordings/demo").json()["id"]
+        with app.state.db_manager.SessionLocal() as db:
+            record = db.get(Recording, rec_id)
+            # SQLite возвращает naive datetime, но приложение сохраняет время в UTC.
+            record.created_at = datetime(2026, 12, 7, 6, 3)
+            record.completed_at = datetime(2026, 12, 7, 8, 3)
+            db.commit()
+        for data in (client.get(f"/api/v1/recordings/{rec_id}").json(),
+                     client.get("/api/v1/recordings").json()[0]):
+            assert data["created_at"] == "2026-12-07T06:03:00Z"
+            assert data["completed_at"] == "2026-12-07T08:03:00Z"
+        # Offset-aware значения из PostgreSQL тоже должны указывать на тот же момент.
+        parsed = RecordingSummaryItem.model_validate({**data,
+            "created_at": datetime(2026, 12, 7, 8, 3, tzinfo=timezone(timedelta(hours=2)))})
+        assert parsed.created_at == datetime(2026, 12, 7, 6, 3, tzinfo=timezone.utc)
