@@ -388,6 +388,8 @@ def transcribe(
     initial_prompt = build_initial_prompt(terms)
 
     # 2. ASR (с кэшированием модели и пошаговыми 5-минутными чекпоинтами FR-09)
+    asr_started = time.monotonic()
+    asr_resumed = _STAGE_ORDER.get(ckpt.stage, 0) >= _STAGE_ORDER["asr_done"] and bool(ckpt.segments)
     if _STAGE_ORDER.get(ckpt.stage, 0) >= _STAGE_ORDER["asr_done"] and ckpt.segments:
         say(f"ASR пропущен — загружено {len(ckpt.segments)} сегментов из чекпоинта")
         result = {"segments": list(ckpt.segments), "language": cfg.language}
@@ -474,10 +476,26 @@ def transcribe(
         ckpt.segments = list(result["segments"])
         _save_ckpt("asr_done", f"ASR завершён: {len(ckpt.segments)} сегментов")
 
-    # 3. Выравнивание по словам
-    if _STAGE_ORDER.get(ckpt.stage, 0) >= _STAGE_ORDER["aligned"] and ckpt.segments:
+    if not asr_resumed:
+        timings["asr_sec"] = round(time.monotonic() - asr_started, 2)
+
+    # 3. Выравнивание по словам. При смене настройки пропущенный этап
+    # можно выполнить заново по сохранённым ASR-сегментам.
+    last_alignment = next((h for h in reversed(ckpt.history) if h.get("stage") == "aligned"), {})
+    was_disabled = last_alignment.get("note") == "Пословное выравнивание отключено"
+    if (_STAGE_ORDER.get(ckpt.stage, 0) >= _STAGE_ORDER["aligned"] and ckpt.segments
+            and not (cfg.align_words and was_disabled)):
         say("Выравнивание пропущено — загружено из чекпоинта")
         result = {"segments": list(ckpt.segments), "language": cfg.language}
+        if was_disabled:
+            alignment_mode = "disabled_checkpoint"
+    elif not cfg.align_words:
+        say("Пословное выравнивание отключено: используются таймкоды реплик")
+        alignment_mode = "disabled"
+        timings["alignment_sec"] = 0.0
+        result["segments"] = [dict(s, words=[]) for s in result.get("segments", [])]
+        ckpt.segments = list(result["segments"])
+        _save_ckpt("aligned", "Пословное выравнивание отключено")
     elif not result.get("segments"):
         say("Речь не обнаружена — выравнивание пропущено")
         _save_ckpt("aligned", "Пустой набор сегментов")

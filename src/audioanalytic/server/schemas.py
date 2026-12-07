@@ -1,10 +1,10 @@
 """Pydantic-схемы REST API (OpenAPI 3.0)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class WordOut(BaseModel):
@@ -65,6 +65,16 @@ class RecordingSummaryItem(BaseModel):
     search_snippet: str | None = None
     matched_timecode_sec: float | None = None
 
+    @field_validator("created_at", "completed_at")
+    @classmethod
+    def timestamps_are_utc(cls, value: datetime | None) -> datetime | None:
+        # SQLite теряет информацию о часовом поясе, хотя приложение хранит UTC.
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
 
 class KeyConceptOut(BaseModel):
     term: str
@@ -102,6 +112,7 @@ class RecordingDetailOut(RecordingSummaryItem):
     language: str
     requested_speakers: int | None = None
     diarize_enabled: bool
+    align_words: bool = True
     low_vram: bool
     pipeline_mode: str
     speed_preset: str = "auto"

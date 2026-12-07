@@ -54,6 +54,7 @@ class SttConfig:
     # Удерживать загруженные модели в памяти между файлами (ускоряет короткие файлы в 4–6 раз)
     keep_models_warm: bool = False
 
+    align_words: bool = True  # False: таймкоды реплик без отдельного пословного выравнивания
     diarize: bool = True
     min_speakers: int | None = None
     max_speakers: int | None = None
