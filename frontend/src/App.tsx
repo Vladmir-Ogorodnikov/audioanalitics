@@ -89,7 +89,7 @@ export const App: React.FC = () => {
             }}
           >
             <span className="brand-dot" aria-hidden="true" />
-            <span className="brand-name">АудиоАналитик</span>
+            <span className="brand-name">AudioScribe</span>
           </button>
 
           {activeCount > 0 && (

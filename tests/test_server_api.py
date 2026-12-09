@@ -153,7 +153,8 @@ def test_end_to_end_sprint1_api_workflow(tmp_path: Path):
 
         spa_root = client.get("/")
         assert spa_root.status_code == 200
-        assert "АудиоАналитик" in spa_root.text
+        assert "AudioScribe" in spa_root.text
+        assert client.get("/openapi.json").json()["info"]["title"] == "AudioScribe"
 
         # 9. Стенд оценки метрик и словари (NFR-01)
         ev = client.post(

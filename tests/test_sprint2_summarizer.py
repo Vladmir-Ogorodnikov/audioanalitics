@@ -436,6 +436,7 @@ def test_old_summary_exports_hide_timestamps_and_self_check_questions():
     args = dict(title="Запись", duration_sec=120, word_count=2,
                 utterances=[{"start_sec": 75, "text": "Расшифровка"}], summary=summary)
     md, txt = build_markdown(**args), build_txt(**args)
+    assert txt.startswith("AudioScribe — Расшифровка")
     with zipfile.ZipFile(io.BytesIO(build_docx_bytes(**args))) as archive:
         xml = archive.read("word/document.xml").decode("utf-8")
     for output in (md, xml, txt.split("=" * 72)[1]):
