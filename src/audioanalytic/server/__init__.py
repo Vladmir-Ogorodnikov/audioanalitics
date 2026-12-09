@@ -1,1 +1,1 @@
-"""Серверная подсистема АС «АудиоАналитик ИИ» (FastAPI + PostgreSQL/SQLite + очередь)."""
+"""Серверная подсистема AudioScribe (FastAPI + PostgreSQL/SQLite + очередь)."""

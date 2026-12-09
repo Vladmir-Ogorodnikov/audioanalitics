@@ -459,7 +459,7 @@ def _cmd_serve(a: argparse.Namespace) -> int:
     settings = ServerSettings(host=a.host, port=a.port)
     from .server.app import create_app
 
-    print(f"АС «АудиоАналитик ИИ» запускается на http://{a.host}:{a.port}")
+    print(f"AudioScribe запускается на http://{a.host}:{a.port}")
     print(f"Локальный каталог данных (NFR-04.1): {settings.data_dir}")
     app = create_app(settings=settings, start_worker=True)
     uvicorn.run(app, host=a.host, port=a.port, log_level="info")

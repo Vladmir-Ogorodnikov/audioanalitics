@@ -1,4 +1,4 @@
-"""FastAPI-приложение АС «АудиоАналитик ИИ» (OpenAPI 3.0, Спринт 1)."""
+"""FastAPI-приложение AudioScribe (OpenAPI 3.0, Спринт 1)."""
 from __future__ import annotations
 
 import json
@@ -212,7 +212,7 @@ def create_app(
                 worker.stop()
 
     app = FastAPI(
-        title="АС «АудиоАналитик ИИ»",
+        title="AudioScribe",
         description=(
             "Локальная автоматизированная система транскрибации, диаризации и анализа "
             "академических аудиозаписей (ГОСТ 34.602-2020, шифр темы ААИИ-2026-01)."
