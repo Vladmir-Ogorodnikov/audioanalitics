@@ -48,7 +48,7 @@ def build_markdown(
 
     if summary:
         lines.extend([
-            "## 1. Цель и тема занятия",
+            "## Тема записи",
             "",
             str(summary.get("goal") or "не выявлено"),
             "",
@@ -58,30 +58,22 @@ def build_markdown(
         if theses:
             lines.extend(["## Конспект", ""])
             for th in theses:
-                tc = th.get("timecode_formatted") or f"[{fmt_ts(float(th.get('timecode_sec') or 0))}]"
                 rev = " *(требует сверки)*" if th.get("needs_review") else ""
-                lines.extend([f"**`{tc}`**", "", f"{th.get('text', '')}{rev}", ""])
+                lines.extend([f"{th.get('text', '')}{rev}", ""])
             lines.append("")
 
         concepts = summary.get("key_concepts") or []
         if concepts:
-            lines.extend(["## 3. Ключевые понятия и определения", ""])
+            lines.extend(["## Ключевые понятия и определения", ""])
             for c in concepts:
                 lines.append(f"- **{c.get('term', '')}** — {c.get('definition', '')}")
             lines.append("")
 
         tasks = summary.get("tasks_decisions") or []
         if tasks:
-            lines.extend(["## 4. Задачи и организационные решения", ""])
+            lines.extend(["## Задачи и организационные решения", ""])
             for t in tasks:
                 lines.append(f"- {t}")
-            lines.append("")
-
-        questions = summary.get("self_check_questions") or []
-        if questions:
-            lines.extend(["## 5. Вопросы для самопроверки", ""])
-            for idx, q in enumerate(questions, start=1):
-                lines.append(f"{idx}. {q}")
             lines.append("")
 
         entities = summary.get("entities") or {}
@@ -121,9 +113,8 @@ def build_txt(
         if summary.get("theses"):
             lines.append("Основные тезисы:")
             for th in summary["theses"]:
-                tc = th.get("timecode_formatted") or f"[{fmt_ts(float(th.get('timecode_sec') or 0))}]"
                 rev = " [требует сверки]" if th.get("needs_review") else ""
-                lines.append(f"  • {tc} {th.get('text', '')}{rev}")
+                lines.append(f"  • {th.get('text', '')}{rev}")
             lines.append("")
         if summary.get("key_concepts"):
             lines.append("Ключевые понятия:")
@@ -134,11 +125,6 @@ def build_txt(
             lines.append("Задачи и решения:")
             for t in summary["tasks_decisions"]:
                 lines.append(f"  • {t}")
-            lines.append("")
-        if summary.get("self_check_questions"):
-            lines.append("Вопросы для самопроверки:")
-            for idx, q in enumerate(summary["self_check_questions"], start=1):
-                lines.append(f"  {idx}. {q}")
             lines.append("")
         lines.append("=" * 72)
         lines.append("")
@@ -181,22 +167,19 @@ def build_docx_bytes(
     ]
 
     if summary:
-        paragraphs.append(_w_p([("1. Цель и тема занятия", True)], style="Heading1", spacing_after=100))
+        paragraphs.append(_w_p([("Тема записи", True)], style="Heading1", spacing_after=100))
         paragraphs.append(_w_p([(str(summary.get("goal") or "не выявлено"), False)], spacing_after=180))
 
         theses = summary.get("theses") or []
         if theses:
             paragraphs.append(_w_p([("Конспект", True)], style="Heading1", spacing_after=100))
             for th in theses:
-                tc = th.get("timecode_formatted") or f"[{fmt_ts(float(th.get('timecode_sec') or 0))}]"
                 suffix = " (требует сверки)" if th.get("needs_review") else ""
-                paragraphs.append(
-                    _w_p([(f"{tc} ", True), (f"{th.get('text', '')}{suffix}", False)], spacing_after=90)
-                )
+                paragraphs.append(_w_p([(f"{th.get('text', '')}{suffix}", False)], spacing_after=90))
 
         concepts = summary.get("key_concepts") or []
         if concepts:
-            paragraphs.append(_w_p([("3. Ключевые понятия", True)], style="Heading1", spacing_after=100))
+            paragraphs.append(_w_p([("Ключевые понятия", True)], style="Heading1", spacing_after=100))
             for c in concepts:
                 paragraphs.append(
                     _w_p(
@@ -207,15 +190,10 @@ def build_docx_bytes(
 
         tasks = summary.get("tasks_decisions") or []
         if tasks:
-            paragraphs.append(_w_p([("4. Задачи и организационные решения", True)], style="Heading1", spacing_after=100))
+            paragraphs.append(_w_p([("Задачи и организационные решения", True)], style="Heading1", spacing_after=100))
             for t in tasks:
                 paragraphs.append(_w_p([(f"• {t}", False)], spacing_after=80))
 
-        questions = summary.get("self_check_questions") or []
-        if questions:
-            paragraphs.append(_w_p([("5. Вопросы для самопроверки", True)], style="Heading1", spacing_after=100))
-            for idx, q in enumerate(questions, start=1):
-                paragraphs.append(_w_p([(f"{idx}. {q}", False)], spacing_after=80))
 
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

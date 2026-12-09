@@ -519,7 +519,7 @@ def create_app(
                     if q_norm in th.text.lower() or any(
                         tok in th.text.lower() for tok in q_norm.split() if len(tok) >= 4
                     ):
-                        snippet = f"{th.timecode_formatted} Тезис: {th.text}"
+                        snippet = f"Конспект: {th.text}"
                         matched_tc = th.timecode_sec
                         break
             out.append(
