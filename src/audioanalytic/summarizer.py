@@ -43,42 +43,19 @@ _TASK_HINTS = (
 )
 
 _SYSTEM_PROMPT_RU = (
-    "Ты — академический ассистент системы «АудиоАналитик ИИ». "
-    "Твоя задача — составить точный структурированный конспект учебной лекции или семинара "
-    "СТРОГО по предоставленному тексту расшифровки на русском языке, ничего не выдумывая от себя.\n"
-    "Верни ТОЛЬКО валидный JSON-объект следующей структуры:\n"
-    "{\n"
-    '  "goal": "Краткая цель или основная тема занятия (1–3 предложения)",\n'
-    '  "key_concepts": [\n'
-    '    {"term": "Термин", "definition": "Краткое пояснение из лекции"}\n'
-    "  ],\n"
-    '  "theses": [\n'
-    '    {"timecode": "[00:01:15]", "text": "Название темы. Развёрнутое связное изложение, объяснение и пример из лекции."}\n'
-    "  ],\n"
-    '  "tasks_decisions": [\n'
-    '    "Поставленная задача, домашнее задание, литература или орг. решение (если были в тексте)"\n'
-    "  ],\n"
-    '  "self_check_questions": [\n'
-    '    "Контрольный вопрос для самопроверки по материалу занятия"\n'
-    "  ],\n"
-    '  "entities": {\n'
-    '    "persons": ["Упомянутые учёные / авторы"],\n'
-    '    "dates": ["Упомянутые даты / годы / сроки"],\n'
-    '    "terms": ["Ключевые научные термины"]\n'
-    "  }\n"
-    "}\n"
-    "Правила:\n"
-    "1. В поле theses указывай реальные таймкоды [ЧЧ:ММ:СС] из начала соответствующих реплик.\n"
-    "2. Поле theses — это основные разделы учебного конспекта, а не краткие тезисы. "
-    "По каждой теме напиши связное подробное изложение своими словами: сначала название темы, "
-    "затем 3–6 полных предложений, объясняющих определения, причинно-следственные связи, "
-    "порядок рассуждений, условия и примеры, если они есть во фрагменте. "
-    "Сохраняй конкретные факты, числа, формулы и оговорки из исходного текста. "
-    "Не ограничивайся одной короткой фразой на тему; число и объём разделов определяй по содержанию. "
-    "Не вставляй дословную расшифровку и не придумывай факты.\n"
-    "3. Все дополнительные поля необязательны: если определений, заданий или вопросов нет, "
-    "верни для них пустые массивы. Не придумывай содержание ради разделов.\n"
-    "4. Пиши грамотным русским языком, без markdown-обёрток вокруг JSON."
+    "Ты — помощник по составлению конспектов. Составь подробный связный конспект "
+    "на русском языке строго по предоставленной расшифровке аудиозаписи. "
+    "Верни только валидный JSON-объект следующего вида:\n"
+    '{"goal": "Краткая тема записи", "theses": [{"text": "Название темы. Подробное связное изложение."}]}\n'
+    "В theses последовательно изложи основные темы фрагмента своими словами. "
+    "Объясняй определения, ход рассуждений, причины, примеры, числа и оговорки, "
+    "если они действительно есть в расшифровке. Сохраняй важные детали; "
+    "число и объём разделов определяй по содержанию. "
+    "Если были задания или решения, включи их в изложение без отдельного списка. "
+    "Не добавляй таймкоды, вопросы для самопроверки и отдельные списки понятий. "
+    "Не повторяйся, не дополняй пробелы догадками и не выдумывай факты, "
+    "определения или задания. Если расшифровка неясна, не утверждай догадку как факт. "
+    "Не вставляй полную расшифровку и не оборачивай JSON в markdown."
 )
 
 
@@ -110,7 +87,6 @@ class SummaryData:
         for t in self.theses:
             parts.append(t.text)
         parts.extend(self.tasks_decisions)
-        parts.extend(self.self_check_questions)
         for vals in self.entities.values():
             if isinstance(vals, list):
                 parts.extend(str(v) for v in vals)
@@ -424,8 +400,10 @@ def extract_academic_entities(
     }
 
 
-def _turns_to_prompt_chunks(turns: list[dict[str, Any]], max_chars: int = 4000) -> list[str]:
-    """Режет длинные реплики без потери текста, сохраняя исходный таймкод каждой части."""
+def _turns_to_prompt_chunks(
+    turns: list[dict[str, Any]], max_chars: int = 4000, *, include_timecodes: bool = True,
+) -> list[str]:
+    """Режет длинные реплики без потери текста, опционально добавляя таймкоды."""
     limit = max(64, int(max_chars))
     chunks: list[str] = []
     buf: list[str] = []
@@ -434,7 +412,8 @@ def _turns_to_prompt_chunks(turns: list[dict[str, Any]], max_chars: int = 4000) 
         text = str(u.get("text") or "").strip()
         if not text:
             continue
-        prefix = f"[{fmt_ts(float(u.get('start_sec') or 0.0))}] {u.get('speaker', 'Спикер 1')}: "
+        speaker = u.get("speaker", "Спикер 1")
+        prefix = f"[{fmt_ts(float(u.get('start_sec') or 0.0))}] {speaker}: " if include_timecodes else f"{speaker}: "
         room = max(1, limit - len(prefix))
         while text:
             if len(text) <= room:
@@ -511,11 +490,6 @@ def _normalize_llm_payload(
         for x in (raw.get("tasks_decisions") or [])
         if str(x).strip(" -•") and str(x).strip().lower() not in ("нет", "не выявлено", "отсутствуют")
     ]
-    questions = [
-        str(x).strip(" -•")
-        for x in (raw.get("self_check_questions") or [])
-        if str(x).strip(" -•")
-    ]
 
     entities = extract_academic_entities(
         turns,
@@ -529,7 +503,7 @@ def _normalize_llm_payload(
         key_concepts=concepts,
         theses=theses,
         tasks_decisions=tasks,
-        self_check_questions=questions,
+        self_check_questions=[],
         entities=entities,
         used_fallback=False,
     )
@@ -620,20 +594,13 @@ def build_extractive_summary(
                 if clean_s and clean_s not in tasks:
                     tasks.append(clean_s)
 
-    questions: list[str] = []
-    for c in concepts[:3]:
-        questions.append(f"Как определяется и где применяется понятие «{c['term']}»?")
-    if len(questions) < 3:
-        for th in theses[: 3 - len(questions)]:
-            questions.append(f"Поясните основной тезис фрагмента {th.timecode_formatted}: «{th.text[:90]}».")
-
     return SummaryData(
         model_name="extractive-local (резервный режим)",
         goal=goal,
         key_concepts=concepts,
         theses=theses,
         tasks_decisions=tasks[:6],
-        self_check_questions=questions[:5],
+        self_check_questions=[],
         entities=entities,
         used_fallback=True,
     )
@@ -642,7 +609,7 @@ def build_extractive_summary(
 def _merge_partial_notes(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """Сохраняет порядок фрагментов и удаляет только точные повторы."""
     merged: dict[str, Any] = {"goal": "", "entities": {}}
-    for key in ("theses", "key_concepts", "tasks_decisions", "self_check_questions"):
+    for key in ("theses", "key_concepts", "tasks_decisions"):
         merged[key] = []
     seen: dict[str, set[str]] = {key: set() for key in merged if key not in ("goal", "entities")}
     for part in parts:
@@ -692,7 +659,7 @@ def generate_summary_for_turns(
         return build_extractive_summary(turns, title=title, known_terms=known_terms)
 
     active_model = str(probe["selected_model"] or cfg.model)
-    chunks = _turns_to_prompt_chunks(turns, max_chars=cfg.max_chunk_chars)
+    chunks = _turns_to_prompt_chunks(turns, max_chars=cfg.max_chunk_chars, include_timecodes=False)
     if diagnostics is not None:
         diagnostics.update(chunk_count=len(chunks), requests=[])
 
@@ -713,7 +680,7 @@ def generate_summary_for_turns(
         if len(chunks) == 1:
             user_prompt = (
                 f"Название записи: «{title or 'Академическая запись'}».\n\n"
-                f"Расшифровка с таймкодами:\n{chunks[0]}"
+                f"Расшифровка:\n{chunks[0]}"
             )
             raw_json = timed_call(
                 [
@@ -732,7 +699,7 @@ def generate_summary_for_turns(
                         {"role": "system", "content": _SYSTEM_PROMPT_RU},
                         {"role": "user", "content": (
                             f"Название записи: «{title}» (фрагмент {idx} из {len(chunks)}).\n"
-                            f"Подробно законспектируй этот фрагмент, сохрани таймкоды:\n\n{ch}"
+                            f"Подробно законспектируй этот фрагмент:\n\n{ch}"
                         )},
                     ],
                     idx,

@@ -432,7 +432,7 @@ export const PlayerView: React.FC<Props> = ({
           </div>
         )
       ) : (
-        /* Режим 2: Структурированный конспект лекции (5 разделов ТЗ + таймкоды FR-06) */
+        /* Режим 2: Конспект */
         !summary ? (
           <div className="library-surface">
             <div className="empty-state" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "0.85rem" }}>
@@ -454,25 +454,17 @@ export const PlayerView: React.FC<Props> = ({
           <div className="summary-surface">
             {/* 1. Цель занятия */}
             <section>
-              <h3 className="summary-section-title">Цель и тема занятия</h3>
+              <h3 className="summary-section-title">Тема записи</h3>
               <p className="summary-goal">{summary.goal}</p>
             </section>
 
-            {/* 2. Основные тезисы с кликабельными таймкодами */}
+            {/* Основной текст конспекта */}
             {summary.theses.length > 0 && (
               <section>
                 <h3 className="summary-section-title">Конспект</h3>
                 <ul className="summary-list">
                   {summary.theses.map((th) => (
                     <li key={th.id} className="thesis-row">
-                      <button
-                        type="button"
-                        className="timecode-btn"
-                        onClick={() => seekTo(th.timecode_sec)}
-                        title="Перейти к этому моменту в аудиозаписи"
-                      >
-                        {fmtClock(th.timecode_sec)}
-                      </button>
                       <span style={{ whiteSpace: "pre-wrap" }}>
                         {th.text}
                         {th.needs_review && (
@@ -509,18 +501,6 @@ export const PlayerView: React.FC<Props> = ({
                     <li key={idx} style={{ lineHeight: 1.6, fontSize: "0.94rem" }}>{t}</li>
                   ))}
                 </ul>
-              </section>
-            )}
-
-            {/* 5. Вопросы для самопроверки */}
-            {summary.self_check_questions.length > 0 && (
-              <section>
-                <h3 className="summary-section-title">Вопросы для самопроверки</h3>
-                <ol style={{ margin: 0, paddingLeft: "1.2rem", display: "flex", flexDirection: "column", gap: "0.5rem", fontSize: "0.94rem", lineHeight: 1.6 }}>
-                  {summary.self_check_questions.map((q, idx) => (
-                    <li key={idx}>{q}</li>
-                  ))}
-                </ol>
               </section>
             )}
 

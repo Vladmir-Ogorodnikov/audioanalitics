@@ -256,7 +256,7 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
             # Экспорт Markdown
             md_res = client.get(f"/api/v1/recordings/{rec_id}/export?format=md")
             assert md_res.status_code == 200
-            assert "## 1. Цель и тема занятия" in md_res.text
+            assert "## Тема записи" in md_res.text
             assert "Метод наименьших квадратов" in md_res.text
             assert "Полная расшифровка" not in md_res.text
             assert detail["transcript"]["utterances"][0]["text"] not in md_res.text
@@ -407,3 +407,39 @@ def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
     with pytest.raises(RuntimeError):
         summarizer.generate_summary_for_turns([{"text": "Секрет"}], require_llm=True, diagnostics=diag)
     assert diag["requests"][0]["success"] is False
+
+
+def test_summary_prompt_omits_timestamp_requests_and_questions(monkeypatch):
+    from audioanalytic import summarizer
+    calls = []
+    monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {"reachable": True, "selected_model": cfg.model})
+    def answer(messages, cfg, **kwargs):
+        calls.append(messages)
+        return {"goal": "Тема", "theses": [{"text": "Подробное изложение темы."}],
+                "self_check_questions": ["Лишний вопрос?"]}
+    monkeypatch.setattr(summarizer, "call_llm_json", answer)
+    summary = summarizer.generate_summary_for_turns(
+        [{"start_sec": 13, "end_sec": 15, "text": "Подробное изложение темы."}], require_llm=True)
+    assert "[00:00:13]" not in calls[0][1]["content"]
+    assert '"timecode"' not in calls[0][0]["content"]
+    assert '"self_check_questions"' not in calls[0][0]["content"]
+    assert summary.self_check_questions == []
+    assert summary.theses[0].timecode_sec == 13  # внутренний ориентир для существующего поиска
+    assert summary.theses[0].text == "Подробное изложение темы."
+
+
+def test_old_summary_exports_hide_timestamps_and_self_check_questions():
+    from audioanalytic.exporters import build_docx_bytes, build_markdown, build_txt
+    summary = {"goal": "Обсуждение", "theses": [{"text": "Содержательный конспект.",
+        "timecode_sec": 75, "timecode_formatted": "[00:01:15]"}],
+        "self_check_questions": ["Старый контрольный вопрос?"]}
+    args = dict(title="Запись", duration_sec=120, word_count=2,
+                utterances=[{"start_sec": 75, "text": "Расшифровка"}], summary=summary)
+    md, txt = build_markdown(**args), build_txt(**args)
+    with zipfile.ZipFile(io.BytesIO(build_docx_bytes(**args))) as archive:
+        xml = archive.read("word/document.xml").decode("utf-8")
+    for output in (md, xml, txt.split("=" * 72)[1]):
+        assert "Содержательный конспект" in output
+        assert "Старый контрольный вопрос" not in output
+        assert "[00:01:15]" not in output
+    assert "[00:01:15]" in txt  # таймкод расшифровки не удалён
