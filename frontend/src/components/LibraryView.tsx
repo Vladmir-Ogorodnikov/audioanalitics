@@ -232,11 +232,6 @@ export const LibraryView: React.FC<Props> = ({
                     value={speakers}
                     onChange={(e) => setSpeakers(e.target.value)}
                   />
-                  {speakers === "1" && diarize && (
-                    <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.4rem" }}>
-                      Один спикер: все реплики будут ему назначены без анализа голосов.
-                    </div>
-                  )}
                 </div>
                 <div>
                   <label className="field-label">Приоритет</label>
@@ -250,8 +245,8 @@ export const LibraryView: React.FC<Props> = ({
                     <option value={1}>Низкий</option>
                   </select>
                 </div>
-                <div style={{ display: "flex", alignItems: "flex-end", paddingBottom: "0.45rem" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.86rem", cursor: "pointer" }}>
+                <div className="option-checkbox">
+                  <label>
                     <input
                       type="checkbox"
                       checked={diarize}
@@ -260,15 +255,17 @@ export const LibraryView: React.FC<Props> = ({
                     Разделять по спикерам
                   </label>
                 </div>
-                <div>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.45rem", fontSize: "0.86rem", cursor: "pointer" }}>
+                <div className="option-checkbox">
+                  <label>
                     <input type="checkbox" checked={alignWords} onChange={(e) => setAlignWords(e.target.checked)} />
                     Точные таймкоды слов
                   </label>
-                  <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: "0.3rem" }}>
-                    Если выключить, обработка может быть быстрее, но подсветки отдельных слов не будет. Таймкоды реплик сохранятся; разделение спикеров может стать менее точным.
-                  </div>
                 </div>
+                {speakers === "1" && diarize && (
+                  <div className="option-hint">
+                    Один спикер: все реплики будут ему назначены без анализа голосов.
+                  </div>
+                )}
               </div>
             )}
           </form>

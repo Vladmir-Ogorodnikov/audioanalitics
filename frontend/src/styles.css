@@ -310,8 +310,29 @@ a:focus-visible {
 
 .options-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  align-items: end;
   gap: 0.7rem;
+}
+
+.option-checkbox {
+  display: flex;
+  align-items: center;
+  min-height: 2.4rem;
+}
+
+.option-checkbox label {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.option-hint {
+  grid-column: 1 / -1;
+  font-size: 0.78rem;
+  color: var(--text-muted);
 }
 
 .field-label {
