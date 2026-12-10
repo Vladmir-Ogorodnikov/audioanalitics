@@ -178,9 +178,6 @@ class ServerSettings:
     model_cache_idle_sec: float = field(
         default_factory=lambda: float(os.environ.get("AUDIOANALYTIC_CACHE_IDLE_SEC", "300"))
     )
-    auto_summarize: bool = field(
-        default_factory=lambda: os.environ.get("AUDIOANALYTIC_AUTO_SUMMARIZE", "1") not in ("0", "false", "False")
-    )
     llm: LlmConfig = field(default_factory=LlmConfig)
 
     def __post_init__(self) -> None:

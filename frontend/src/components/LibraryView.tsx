@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { formatMoscowDate } from "../date";
 import type { RecordingSummary } from "../types";
@@ -40,6 +40,44 @@ function renderStatus(rec: RecordingSummary) {
   );
 }
 
+interface ConsentDialogProps {
+  onCancel: () => void;
+  onAccept: () => void;
+  onTranscribeOnly: () => void;
+}
+
+const ConsentDialog: React.FC<ConsentDialogProps> = ({ onCancel, onAccept, onTranscribeOnly }) => {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  useEffect(() => {
+    dialogRef.current?.showModal();
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="consent-dialog"
+      aria-labelledby="consent-title"
+      aria-describedby="consent-description"
+      onCancel={(event) => { event.preventDefault(); onCancel(); }}
+    >
+      <h2 id="consent-title">Согласие на создание конспекта</h2>
+      <div id="consent-description">
+        <p>Сначала аудиозапись будет расшифрована на вашем компьютере. Затем текст расшифровки и метки говорящих будут отправлены в DeepSeek для создания конспекта.</p>
+        <p>Аудиофайл в DeepSeek не отправляется. Текст может содержать личные данные. Убедитесь, что у вас есть необходимые согласия участников.</p>
+        <p>Для создания конспекта нужны интернет и API-ключ; запросы могут быть платными. Сроки и условия обработки определяет DeepSeek. {" "}
+          <a href="https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html" target="_blank" rel="noreferrer">Условия DeepSeek</a>.
+        </p>
+        <p>Без согласия можно запустить только локальную расшифровку, без конспекта и отправки текста.</p>
+      </div>
+      <div className="consent-actions">
+        <button type="button" className="btn btn-text" onClick={onCancel} autoFocus>Отмена</button>
+        <button type="button" className="btn btn-ghost" onClick={onTranscribeOnly}>Только расшифровка</button>
+        <button type="button" className="btn btn-primary" onClick={onAccept}>Согласен и начать</button>
+      </div>
+    </dialog>
+  );
+};
+
 export const LibraryView: React.FC<Props> = ({
   recordings,
   searchQuery,
@@ -50,29 +88,36 @@ export const LibraryView: React.FC<Props> = ({
   onError,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadLockRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [showOptions, setShowOptions] = useState(false);
   const [speakers, setSpeakers] = useState("");
-  const [diarize, setDiarize] = useState(true);
-  const [alignWords, setAlignWords] = useState(true);
-  const [deepseekConsent, setDeepseekConsent] = useState(false);
+  const [diarize, setDiarize] = useState(false);
+  const [alignWords, setAlignWords] = useState(false);
+  const [showConsent, setShowConsent] = useState(false);
   const [priority, setPriority] = useState(2);
   const [busy, setBusy] = useState(false);
 
   const pickFile = (picked: File | null) => {
     if (!picked) return;
     setFile(picked);
-    setDeepseekConsent(false);
     if (!title) {
       setTitle(picked.name.replace(/\.[^.]+$/, ""));
     }
   };
 
-  const handleUpload = async (e: React.FormEvent) => {
+  const handleUpload = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!file) return;
+    if (!file || busy || uploadLockRef.current) return;
+    setShowConsent(true);
+  };
+
+  const startUpload = async (consent: boolean) => {
+    if (!file || uploadLockRef.current) return;
+    uploadLockRef.current = true;
+    setShowConsent(false);
     setBusy(true);
     try {
       const fd = new FormData();
@@ -82,18 +127,18 @@ export const LibraryView: React.FC<Props> = ({
       if (speakers.trim()) fd.append("num_speakers", speakers.trim());
       fd.append("diarize", String(diarize));
       fd.append("align_words", String(alignWords));
-      fd.append("deepseek_consent", String(deepseekConsent));
+      fd.append("deepseek_consent", String(consent));
       await api.uploadRecording(fd);
       setFile(null);
       setTitle("");
       setShowOptions(false);
-      setDeepseekConsent(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      onNotify("Запись добавлена в обработку.");
+      onNotify(consent ? "Запись добавлена: расшифровка и конспект." : "Запись добавлена: только расшифровка.");
       onRefresh();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
+      uploadLockRef.current = false;
       setBusy(false);
     }
   };
@@ -223,20 +268,6 @@ export const LibraryView: React.FC<Props> = ({
               Файл: {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} МБ)
             </div>
 
-            <div className="consent-notice">
-              <label>
-                <input type="checkbox" checked={deepseekConsent} onChange={(e) => setDeepseekConsent(e.target.checked)} />
-                <span>Согласен на отправку текста расшифровки и меток говорящих в DeepSeek для создания конспекта.</span>
-              </label>
-              <p>
-                Аудиофайл в DeepSeek не отправляется; расшифровка может содержать личные данные.
-                Для вызова DeepSeek нужен интернет и API-ключ; услуга может быть платной.
-                Сроки и условия обработки определяются провайдером. Не отправляйте чувствительные данные без оснований.
-                {" "}<a href="https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html" target="_blank" rel="noreferrer">Условия DeepSeek</a>.
-                Без согласия будет создана только локальная расшифровка.
-              </p>
-            </div>
-
             {showOptions && (
               <div className="options-grid">
                 <div>
@@ -289,6 +320,14 @@ export const LibraryView: React.FC<Props> = ({
           </form>
         )}
       </div>
+
+      {showConsent && (
+        <ConsentDialog
+          onCancel={() => setShowConsent(false)}
+          onAccept={() => { void startUpload(true); }}
+          onTranscribeOnly={() => { void startUpload(false); }}
+        />
+      )}
 
       {/* Поиск */}
       <div className="search-wrap">

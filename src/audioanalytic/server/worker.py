@@ -368,7 +368,7 @@ class QueueWorker:
         # Конспект отправляется в DeepSeek только по сохранённому согласию.
         summary_data: SummaryData | None = None
         summary_error: str | None = None
-        if self.settings.auto_summarize and turns and summary_allowed:
+        if turns and summary_allowed:
             with self.db_manager.SessionLocal() as s_db:
                 r = s_db.get(Recording, rec_id)
                 if r is not None:
