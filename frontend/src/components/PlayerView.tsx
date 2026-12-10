@@ -129,6 +129,12 @@ export const PlayerView: React.FC<Props> = ({
   };
 
   const handleRegenerateSummary = async () => {
+    const consent = window.confirm(
+      "Для создания конспекта текст расшифровки и метки говорящих будут отправлены в DeepSeek. " +
+      "Аудиофайл не отправляется. Передача требует интернета и может быть платной. " +
+      "Сроки и условия обработки определяются DeepSeek. Вы согласны на передачу?"
+    );
+    if (!consent) return;
     setSummarizing(true);
     try {
       await api.summarizeRecording(recording.id);

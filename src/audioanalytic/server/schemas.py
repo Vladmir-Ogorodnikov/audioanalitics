@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 
 class WordOut(BaseModel):
@@ -104,8 +104,7 @@ class SummaryOut(BaseModel):
 
 
 class SummarizeRequest(BaseModel):
-    model: str | None = None
-    require_llm: bool = False
+    deepseek_consent: StrictBool = False
 
 
 class RecordingDetailOut(RecordingSummaryItem):

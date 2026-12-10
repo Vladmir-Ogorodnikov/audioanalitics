@@ -79,6 +79,6 @@ export const api = {
     requestJson<SummaryData>(`/api/v1/recordings/${recordingId}/summarize`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ deepseek_consent: true }),
     }),
 };

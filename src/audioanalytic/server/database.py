@@ -112,20 +112,13 @@ DEFAULT_MODELS_SEED = [
     },
     {
         "component": "llm",
-        "model_name": "Qwen/Qwen2.5-3B-Instruct (qwen2.5:3b)",
-        "version": "2.5-3B (Ollama)",
-        "source_url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct",
-        "license": "Apache-2.0 / Qwen Research",
-        "quantization": "Q4_K_M (4 бит)",
-        "vram_mb": 1950,
-        "metrics_json": json.dumps(
-            {
-                "target_hallucination_rate_le": 0.02,
-                "stage": "Спринт 2 — Конспект, таймкоды и NER",
-                "endpoint": "http://127.0.0.1:11434/v1",
-            },
-            ensure_ascii=False,
-        ),
+        "model_name": "DeepSeek API (deepseek-flash)",
+        "version": "API",
+        "source_url": "https://api-docs.deepseek.com/",
+        "license": "Условия DeepSeek API",
+        "quantization": "сервис провайдера",
+        "vram_mb": 0,
+        "metrics_json": json.dumps({"stage": "Конспект по согласию", "endpoint": "https://api.deepseek.com"}, ensure_ascii=False),
         "is_active": True,
     },
     {
@@ -190,6 +183,12 @@ class DatabaseManager:
             if "align_words" not in cols:
                 with self.engine.begin() as conn:
                     conn.execute(text("ALTER TABLE recordings ADD COLUMN align_words BOOLEAN NOT NULL DEFAULT TRUE"))
+            if "summary_consent_version" not in cols:
+                with self.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE recordings ADD COLUMN summary_consent_version VARCHAR(64)"))
+            if "summary_consent_at" not in cols:
+                with self.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE recordings ADD COLUMN summary_consent_at TIMESTAMP"))
         except Exception:
             log.exception("Не удалось обновить схему записей")
             raise
@@ -228,6 +227,12 @@ class DatabaseManager:
                 row[0] for row in db.execute(select(ModelRegistryEntry.model_name)).all()
             }
             added = False
+            old_qwen = db.scalar(select(ModelRegistryEntry).where(
+                ModelRegistryEntry.model_name == "Qwen/Qwen2.5-3B-Instruct (qwen2.5:3b)"
+            ))
+            if old_qwen is not None and old_qwen.is_active:
+                old_qwen.is_active = False
+                added = True
             for item in DEFAULT_MODELS_SEED:
                 if item["model_name"] not in existing:
                     db.add(ModelRegistryEntry(**item))
