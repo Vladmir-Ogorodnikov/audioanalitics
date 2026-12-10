@@ -112,15 +112,16 @@ def _start_fake_ollama() -> tuple[HTTPServer, str]:
     return srv, f"http://127.0.0.1:{port}/v1"
 
 
-def test_ollama_probe_summarization_grounding_and_map_reduce():
+def test_deepseek_summarization_grounding_and_map_reduce(monkeypatch):
+    monkeypatch.setattr("audioanalytic.summarizer._validate_deepseek_destination", lambda url: None)
     srv, base_url = _start_fake_ollama()
     try:
-        cfg = LlmConfig(base_url=base_url, model="qwen2.5:3b", max_chunk_chars=180)
+        cfg = LlmConfig(base_url=base_url, model="deepseek-flash", api_key="test-key", max_chunk_chars=180)
         info = probe_llm_service(cfg)
-        assert info["reachable"] is True
-        assert info["provider"] == "ollama"
-        assert info["selected_model"] == "qwen2.5:3b"
-        assert info["localhost_only"] is True
+        assert info["reachable"] is None
+        assert info["configured"] is True
+        assert info["provider"] == "deepseek"
+        assert info["selected_model"] == "deepseek-flash"
 
         turns = [
             {
@@ -151,7 +152,7 @@ def test_ollama_probe_summarization_grounding_and_map_reduce():
             known_terms=["метод наименьших квадратов", "гомоскедастичность"],
         )
         assert len(_FakeOllamaHandler.calls) == 3  # по одному вызову на каждый фрагмент, без финального синтеза
-        assert summary.model_name == "qwen2.5:3b"
+        assert summary.model_name == "deepseek-flash"
         assert summary.used_fallback is False
         assert "наименьших квадратов" in summary.goal.lower()
         assert len(summary.key_concepts) == 2
@@ -175,51 +176,34 @@ def test_ollama_probe_summarization_grounding_and_map_reduce():
         srv.shutdown()
 
 
-def test_offline_fallback_when_ollama_not_running():
-    closed_cfg = LlmConfig(base_url="http://127.0.0.1:59999/v1", model="qwen2.5:3b", timeout_sec=0.5)
-    turns = [
-        {
-            "start_sec": 0.0,
-            "end_sec": 8.0,
-            "speaker": "Спикер 1",
-            "text": "Тема занятия — сингулярное разложение матриц и метод главных компонент.",
-        },
-        {
-            "start_sec": 8.5,
-            "end_sec": 16.0,
-            "speaker": "Спикер 1",
-            "text": "Домашнее задание к 20 ноября: подготовить расчёт собственных значений.",
-        },
-    ]
-    summary = generate_summary_for_turns(
-        turns,
-        title="Линейная алгебра",
-        cfg=closed_cfg,
-        known_terms=["сингулярное разложение", "собственные значения"],
-    )
-    assert summary.used_fallback is True
-    assert "extractive-local" in summary.model_name
-    assert len(summary.theses) >= 1
-    assert len(summary.tasks_decisions) >= 1
-    assert "сингулярное разложение" in summary.entities["terms"]
+def test_missing_api_key_never_uses_extractive_fallback():
+    import pytest
+    cfg = LlmConfig(api_key="")
+    with pytest.raises(RuntimeError, match="DEEPSEEK_API_KEY"):
+        generate_summary_for_turns([{"text": "Текст записи"}], cfg=cfg)
 
 
-def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
+def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path, monkeypatch):
+    from audioanalytic.server.demo_audio import generate_demo_lecture_wav
+    monkeypatch.setattr("audioanalytic.summarizer._validate_deepseek_destination", lambda url: None)
     srv, base_url = _start_fake_ollama()
     try:
         settings = ServerSettings(
             host="127.0.0.1",
             port=8098,
             data_dir=tmp_path,
-            llm=LlmConfig(base_url=base_url, model="qwen2.5:3b"),
+            llm=LlmConfig(base_url=base_url, model="deepseek-flash", api_key="test-key"),
         )
         app = create_app(settings=settings, start_worker=True)
         with TestClient(app) as client:
             st = client.get("/api/v1/system/status").json()
-            assert st["llm"]["reachable"] is True
-            assert st["llm"]["selected_model"] == "qwen2.5:3b"
+            assert st["llm"]["reachable"] is None
+            assert st["llm"]["configured"] is True
+            assert st["llm"]["selected_model"] == "deepseek-flash"
 
-            demo = client.post("/api/v1/recordings/demo?priority=3")
+            wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=36)
+            with wav.open("rb") as fh:
+                demo = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo", "deepseek_consent": "true"}, files={"file": ("sample.wav", fh, "audio/wav")})
             assert demo.status_code == 200
             rec_id = demo.json()["id"]
 
@@ -235,7 +219,7 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
 
             assert detail is not None, "Обработка демо-записи с конспектом не завершилась вовремя"
             assert detail["summary"] is not None
-            assert detail["summary"]["model_name"] == "qwen2.5:3b"
+            assert detail["summary"]["model_name"] == "deepseek-flash"
             assert len(detail["summary"]["theses"]) == 2
             assert detail["transcript"]["meta"]["stage_timings_sec"]["summary_sec"] >= 0
             diagnostics = detail["transcript"]["meta"]["summary_diagnostics"]
@@ -249,9 +233,9 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
             assert found[0]["matched_timecode_sec"] is not None
 
             # Ручное пересоздание конспекта по кнопке
-            regen = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={})
+            regen = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={"deepseek_consent": True})
             assert regen.status_code == 200
-            assert regen.json()["model_name"] == "qwen2.5:3b"
+            assert regen.json()["model_name"] == "deepseek-flash"
 
             # Экспорт Markdown
             md_res = client.get(f"/api/v1/recordings/{rec_id}/export?format=md")
@@ -286,25 +270,18 @@ def test_server_summary_api_search_and_docx_md_srt_exports(tmp_path: Path):
 
 
 def test_cli_summarize_command(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:59998/v1")
-    tr = Transcript(
-        language="ru",
-        segments=[
-            Segment(0.0, 5.0, "Разбираем градиентный спуск и регуляризацию моделей.", "Спикер 1"),
-            Segment(5.5, 11.0, "К следующему занятию подготовить отчёт по лабораторной работе.", "Спикер 1"),
-        ],
-    )
-    tr_file = tmp_path / "lec1" / "transcript.json"
-    tr_file.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setattr("audioanalytic.summarizer.call_llm_json", lambda *a, **kw: {
+        "goal": "Тема", "theses": [{"text": "Градиентный спуск."}],
+    })
+    tr = Transcript(language="ru", segments=[Segment(0.0, 5.0, "Градиентный спуск.", "Спикер 1")])
+    tr_file = tmp_path / "transcript.json"
     tr_file.write_text(json.dumps(tr.to_dict(), ensure_ascii=False), encoding="utf-8")
-
-    rc = cli_main(["summarize", str(tr_file), "--title", "Машинное обучение"])
-    assert rc == 0
-    assert (tr_file.parent / "summary.md").is_file()
-    assert (tr_file.parent / "summary.json").is_file()
-    md = (tr_file.parent / "summary.md").read_text(encoding="utf-8")
-    assert "# Машинное обучение" in md
-    assert "градиентный спуск" in md.lower()
+    assert cli_main(["summarize", str(tr_file)]) == 2
+    assert not (tmp_path / "summary.md").exists()
+    assert cli_main(["summarize", str(tr_file), "--agree-deepseek"]) == 0
+    assert (tmp_path / "summary.md").is_file()
+    assert (tmp_path / "summary.json").is_file()
 
 
 def test_ground_and_verify_thesis_snaps_out_of_range_timestamp():
@@ -322,6 +299,7 @@ def test_ground_and_verify_thesis_snaps_out_of_range_timestamp():
 
 
 def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
 
     calls = []
@@ -348,13 +326,15 @@ def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
     assert all("подробн" in call[0]["content"].lower() for call in calls)
 
 
-def test_probe_does_not_substitute_another_llm(monkeypatch):
+def test_probe_only_checks_local_configuration_without_network(monkeypatch):
     from audioanalytic import summarizer
-    monkeypatch.setattr(summarizer, "_http_json", lambda *a, **kw: {"models": [{"name": "other:latest"}]})
-    info = summarizer.probe_llm_service(LlmConfig(model="qwen2.5:3b"))
-    assert not info["reachable"]
-    assert info["selected_model"] == "qwen2.5:3b"
-    assert "не найдена" in info["note"]
+    def no_network(*args, **kwargs):
+        raise AssertionError("status must not call external service")
+    monkeypatch.setattr(summarizer, "_http_json", no_network)
+    info = summarizer.probe_llm_service(LlmConfig(model="deepseek-flash", api_key="test-key"))
+    assert info["reachable"] is None
+    assert info["configured"] is True
+    assert "test-key" not in str(info)
 
 
 def test_long_single_turn_is_split_without_losing_words_and_with_source_timecodes():
@@ -378,6 +358,7 @@ def test_docx_preserves_summary_paragraph_breaks():
 
 
 def test_empty_llm_output_is_not_presented_as_a_real_summary(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
     import pytest
     monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {
@@ -389,6 +370,7 @@ def test_empty_llm_output_is_not_presented_as_a_real_summary(monkeypatch):
 
 
 def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
     monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {"reachable": True, "selected_model": cfg.model})
     monkeypatch.setattr(summarizer, "call_llm_json", lambda *a, **kw: {"theses": [{"text": "Тема"}]})
@@ -410,6 +392,7 @@ def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
 
 
 def test_summary_prompt_omits_timestamp_requests_and_questions(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
     calls = []
     monkeypatch.setattr(summarizer, "probe_llm_service", lambda cfg: {"reachable": True, "selected_model": cfg.model})
@@ -444,3 +427,80 @@ def test_old_summary_exports_hide_timestamps_and_self_check_questions():
         assert "Старый контрольный вопрос" not in output
         assert "[00:01:15]" not in output
     assert "[00:01:15]" in txt  # таймкод расшифровки не удалён
+
+
+def test_deepseek_destination_and_requests_are_restricted(monkeypatch):
+    import pytest
+    from audioanalytic import summarizer
+    for url in ("http://api.deepseek.com", "https://api.deepseek.com.evil.test", "https://evil.test@api.deepseek.com",
+                "https://api.deepseek.com:444", "https://api.deepseek.com/other", "https://api.deepseek.com/?x=1",
+                "http://localhost:11434/v1"):
+        with pytest.raises(ValueError):
+            summarizer._validate_deepseek_destination(url)
+    for url in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        summarizer._validate_deepseek_destination(url)
+    sent = []
+    def fake_http(url, **kwargs):
+        sent.append((url, kwargs))
+        return {"choices": [{"finish_reason": "stop", "message": {"content": '{"theses":[{"text":"Текст"}]}'}}]}
+    monkeypatch.setattr(summarizer, "_http_json", fake_http)
+    cfg = LlmConfig(api_key="fake-key")
+    result = summarizer.call_llm_json([{"role": "user", "content": "Тест"}], cfg)
+    assert result["theses"][0]["text"] == "Текст"
+    assert sent[0][0] == "https://api.deepseek.com/chat/completions"
+    assert sent[0][1]["payload"]["model"] == "deepseek-flash"
+    assert sent[0][1]["payload"]["thinking"] == {"type": "disabled"}
+    assert sent[0][1]["payload"]["response_format"] == {"type": "json_object"}
+
+
+def test_deepseek_http_error_and_truncation_are_safe(monkeypatch):
+    import pytest
+    import urllib.error
+    from audioanalytic import summarizer
+    cfg = LlmConfig(api_key="secret-not-to-log")
+    def fail_http(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.deepseek.com", 429, "secret-not-to-log", {}, None)
+    monkeypatch.setattr(summarizer, "_http_json", fail_http)
+    with pytest.raises(RuntimeError, match="HTTP 429") as err:
+        summarizer.call_llm_json([{"role": "user", "content": "частная запись"}], cfg)
+    assert "secret-not-to-log" not in str(err.value)
+    assert "частная запись" not in str(err.value)
+    monkeypatch.setattr(summarizer, "_http_json", lambda *a, **kw: {
+        "choices": [{"finish_reason": "length", "message": {"content": '{"theses":[]}'}}]})
+    with pytest.raises(ValueError, match="обрезан"):
+        summarizer.call_llm_json([], cfg)
+
+
+def test_deepseek_transport_refuses_redirects():
+    import pytest
+    import urllib.error
+    from audioanalytic import summarizer
+    targets = []
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path == "/source":
+                self.send_response(307)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/destination")
+                self.end_headers()
+            else:
+                targets.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+        def log_message(self, *args):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            summarizer._http_json(f"http://127.0.0.1:{srv.server_port}/source", method="POST",
+                                  payload={"private": "data"}, api_key="secret")
+        assert err.value.code == 307
+        assert targets == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_deepseek_key_is_not_in_config_repr():
+    assert "private-key" not in repr(LlmConfig(api_key="private-key"))

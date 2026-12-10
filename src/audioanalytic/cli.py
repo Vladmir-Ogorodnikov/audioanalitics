@@ -270,18 +270,7 @@ def _cmd_doctor(_a: argparse.Namespace) -> int:
         report(name, good, note)
 
     llm_info = probe_llm_service(LlmConfig(), timeout=1.5)
-    if llm_info["reachable"]:
-        report(
-            "локальная LLM (конспект)",
-            True,
-            f"{llm_info['provider']} на {llm_info['base_url']} — активна модель {llm_info['selected_model']}",
-        )
-    else:
-        report(
-            "локальная LLM (конспект)",
-            True,
-            f"Ollama не запущена ({llm_info['base_url']}) — будет использован встроенный резервный конспект",
-        )
+    report("DeepSeek API (конспект)", True, llm_info["note"])
 
     print("Готов к работе" if ok else "Есть проблемы — см. строки с [!!]")
     return 0 if ok else 1
@@ -291,6 +280,9 @@ def _cmd_summarize(a: argparse.Namespace) -> int:
     """Формирует структурированный конспект (summary.md + summary.json) по transcript.json (FR-05)."""
     from .lexicon import load_terms
 
+    if not a.agree_deepseek:
+        print("Для отправки расшифровки в DeepSeek укажите --agree-deepseek после ознакомления с условиями.", file=sys.stderr)
+        return 2
     tr_file = Path(a.transcript)
     if not tr_file.is_file():
         print(f"Файл не найден: {tr_file}", file=sys.stderr)
@@ -302,15 +294,14 @@ def _cmd_summarize(a: argparse.Namespace) -> int:
         for t in turns_objs
     ]
     llm_cfg = LlmConfig()
-    if a.model:
-        llm_cfg.model = a.model
     known_terms = load_terms(a.terms) if a.terms else []
-    summary = generate_summary_for_turns(
-        turns,
-        title=a.title or tr_file.parent.name,
-        cfg=llm_cfg,
-        known_terms=known_terms,
-    )
+    try:
+        summary = generate_summary_for_turns(
+            turns, title="", cfg=llm_cfg, known_terms=known_terms, require_llm=True,
+        )
+    except Exception as exc:
+        print(f"Конспект DeepSeek не создан: {exc}", file=sys.stderr)
+        return 1
     summary_dict = {
         "model_name": summary.model_name,
         "goal": summary.goal,
@@ -500,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sm = sub.add_parser("summarize", help="transcript.json -> конспект summary.md и summary.json (FR-05)")
     sm.add_argument("transcript", help="путь к transcript.json")
-    sm.add_argument("--model", help="имя модели в Ollama / API (по умолчанию qwen2.5:3b)")
+    sm.add_argument("--agree-deepseek", action="store_true", help="согласие на передачу текста и меток говорящих в DeepSeek")
     sm.add_argument("--title", help="название занятия для заголовка конспекта")
     sm.add_argument("--terms", help="словарь академических терминов")
     sm.set_defaults(fn=_cmd_summarize)

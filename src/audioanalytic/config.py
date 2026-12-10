@@ -144,13 +144,11 @@ class SttConfig:
 class LlmConfig:
     """Настройки языковой модели для аналитического контура (FR-05, FR-06, NFR-04.2)."""
     base_url: str = field(
-        default_factory=lambda: os.environ.get("LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+        default="https://api.deepseek.com"
     )
-    model: str = field(
-        default_factory=lambda: os.environ.get("LLM_MODEL", "qwen2.5:3b")
-    )
+    model: str = "deepseek-flash"
     api_key: str = field(
-        default_factory=lambda: os.environ.get("LLM_API_KEY", "")
+        default_factory=lambda: os.environ.get("DEEPSEEK_API_KEY", ""), repr=False
     )
     timeout_sec: float = field(
         default_factory=lambda: float(os.environ.get("LLM_TIMEOUT_SEC", "900"))

@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session
 from ..checkpoint import load_checkpoint
 from ..config import ServerSettings, SttConfig
 from ..lexicon import load_terms
-from ..model_cache import GLOBAL_MODEL_CACHE, has_ample_vram
+from ..model_cache import GLOBAL_MODEL_CACHE
 from ..models import Segment, Transcript
+from ..privacy import DEEPSEEK_CONSENT_VERSION
 from ..summarizer import SummaryData, generate_summary_for_turns
 from .audit import log_audit_event
 from .database import DatabaseManager
@@ -310,6 +311,7 @@ class QueueWorker:
                 normalize_speakers=True,
             )
             mode = rec.pipeline_mode or "auto"
+            summary_allowed = rec.summary_consent_version == DEEPSEEK_CONSENT_VERSION
 
         def _on_progress(msg: str) -> None:
             low = msg.lower()
@@ -363,22 +365,17 @@ class QueueWorker:
         full_text = "\n".join(f"{u['speaker']}: {u['text']}" for u in turns)
         word_count = sum(len(u["text"].split()) for u in turns)
 
-        # Спринт 2 (FR-05, FR-06): генерация структурированного конспекта через локальную LLM (или резервный контур)
+        # Конспект отправляется в DeepSeek только по сохранённому согласию.
         summary_data: SummaryData | None = None
         summary_error: str | None = None
-        if self.settings.auto_summarize and turns:
+        if self.settings.auto_summarize and turns and summary_allowed:
             with self.db_manager.SessionLocal() as s_db:
                 r = s_db.get(Recording, rec_id)
-                rec_title = r.title if r else orig_path.stem
                 if r is not None:
                     r.status = "analyzing"
                     r.progress_pct = max(r.progress_pct or 0.0, 94.0)
                     r.stage_message = f"Формирование конспекта ({self.settings.llm.model})…"
                     s_db.commit()
-
-            # На GPU ≤ 8 ГБ освобождаем кэш STT перед обращением к локальной LLM (CON-03)
-            if cfg.keep_models_warm is False or not has_ample_vram(10.0):
-                GLOBAL_MODEL_CACHE.clear()
 
             known_terms = load_terms(terms_path) if terms_path.is_file() else []
             summary_started = time.monotonic()
@@ -386,7 +383,7 @@ class QueueWorker:
             try:
                 summary_data = generate_summary_for_turns(
                     turns,
-                    title=rec_title,
+                    title="",
                     cfg=self.settings.llm,
                     known_terms=known_terms,
                     require_llm=True,
@@ -468,7 +465,8 @@ class QueueWorker:
                 "Транскрибация и конспект готовы"
                 if summary_data is not None
                 else (f"Расшифровка готова, конспект не создан: {summary_error[:300]}"
-                      if summary_error else "Расшифровка готова")
+                      if summary_error else ("Расшифровка готова; конспект не создан без согласия на DeepSeek"
+                                             if not summary_allowed else "Расшифровка готова"))
             )
             rec.completed_at = datetime.now(timezone.utc)
             rec.processing_time_sec = elapsed

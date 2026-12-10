@@ -9,6 +9,7 @@ import urllib.parse
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -33,6 +34,7 @@ from ..lexicon import (
 from ..metrics import cer, term_f1, wer
 from ..models import Segment, Word
 from ..preprocess import probe_audio
+from ..privacy import DEEPSEEK_CONSENT_VERSION
 from ..summarizer import generate_summary_for_turns, probe_llm_service
 from ..winfix import find_ffmpeg, free_gb
 from .audit import (
@@ -264,7 +266,7 @@ def create_app(
                 "configured_host": cfg.host,
                 "localhost_only": cfg.host in ("127.0.0.1", "localhost", "::1"),
                 "external_telemetry": False,
-                "offline_ready": True,
+                "offline_ready": False,  # Конспект требует внешнего DeepSeek API.
                 "audit_retention_days": cfg.audit_retention_days,
             },
             "ffmpeg": {
@@ -313,6 +315,7 @@ def create_app(
         num_speakers: int | None = Form(default=None),
         diarize: bool = Form(default=True),
         align_words: bool = Form(default=True),
+        deepseek_consent: bool = Form(default=False),
         low_vram: bool = Form(default=False),
         pipeline_mode: str = Form(default="auto"),
         speed_preset: str = Form(default="auto"),
@@ -378,6 +381,8 @@ def create_app(
             requested_speakers=num_speakers if (num_speakers and num_speakers > 0) else None,
             diarize_enabled=diarize,
             align_words=align_words,
+            summary_consent_version=DEEPSEEK_CONSENT_VERSION if deepseek_consent else None,
+            summary_consent_at=datetime.now(timezone.utc) if deepseek_consent else None,
             low_vram=low_vram,
             pipeline_mode=pipeline_mode if pipeline_mode in ("auto", "whisperx", "demo") else "auto",
             speed_preset="fast",  # legacy input retained for API compatibility; web uses one model
@@ -803,6 +808,9 @@ def create_app(
         if rec is None or rec.transcript is None:
             raise HTTPException(status_code=404, detail="Запись или её расшифровка не найдена.")
 
+        if payload is None or payload.deepseek_consent is not True:
+            raise HTTPException(status_code=403, detail="Для передачи расшифровки в DeepSeek требуется согласие.")
+
         turns = [
             {
                 "start_sec": u.start_sec,
@@ -814,7 +822,7 @@ def create_app(
         ]
         llm_cfg = LlmConfig(
             base_url=cfg.llm.base_url,
-            model=(payload.model.strip() if (payload and payload.model and payload.model.strip()) else cfg.llm.model),
+            model=cfg.llm.model,
             api_key=cfg.llm.api_key,
             timeout_sec=cfg.llm.timeout_sec,
             max_chunk_chars=cfg.llm.max_chunk_chars,
@@ -826,13 +834,13 @@ def create_app(
         try:
             summary_data = generate_summary_for_turns(
                 turns,
-                title=rec.title,
+                title="",
                 cfg=llm_cfg,
                 known_terms=known_terms,
                 require_llm=True,
             )
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Не удалось сформировать конспект через LLM: {exc}") from exc
+            raise HTTPException(status_code=502, detail=f"Не удалось сформировать конспект через DeepSeek: {exc}") from exc
 
         sum_row = persist_summary(db, rec.id, summary_data)
         log_audit_event(

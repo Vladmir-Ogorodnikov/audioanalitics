@@ -1,13 +1,7 @@
-"""Аналитический контур Спринта 2 (FR-05, FR-06): конспектирование, верификация таймкодов и NER.
+"""Создание конспекта по расшифровке с помощью DeepSeek API.
 
-Поддерживает:
-  * локальную языковую модель через Ollama (по умолчанию ``qwen2.5:3b`` на ``127.0.0.1:11434/v1``)
-    с полным соблюдением сетевой изоляции ``NFR-04.2`` и ``152-ФЗ``;
-  * любой OpenAI-совместимый сервер (LM Studio, vLLM, GigaChat, OpenRouter и др.);
-  * автоматический Map-Reduce для длинных лекций (> 12 000 символов);
-  * привязку каждого тезиса к реальному таймкоду реплики и расчёт ``confidence`` / ``needs_review``
-    для защиты от галлюцинаций LLM (FR-06);
-  * автономный алгоритмический резервный режим, если LLM-сервис временно не запущен.
+Передача пользовательского текста разрешается вызывающей стороной после явного согласия.
+Содержимое и ключ не записываются в диагностические логи.
 """
 from __future__ import annotations
 
@@ -36,10 +30,6 @@ _INITIALS_PERSON_RE = re.compile(r"\b[А-ЯЁ]\.\s*[А-ЯЁ]\.\s*[А-ЯЁ][а-я
 _NAMED_LAW_RE = re.compile(
     r"(?:теорем[аыеу]|метод[ауе]?|формул[аыеу]|закон[ауе]?|неравенств[оау]|критери[йяю]|"
     r"распределени[еяю]|преобразовани[еяю])\s+([А-ЯЁ][а-яё]{2,}(?:\s*[—\-]\s*[А-ЯЁ][а-яё]{2,})?)"
-)
-_TASK_HINTS = (
-    "задач", "задани", "домашн", "к следующ", "подготов", "сдать", "дедлайн",
-    "прочита", "решить", "разобрать", "контрольн", "коллоквиум", "семинар", "лабораторн",
 )
 
 _SYSTEM_PROMPT_RU = (
@@ -110,68 +100,45 @@ def _http_json(
         headers["Authorization"] = f"Bearer {api_key}"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    opener = urllib.request.build_opener(NoRedirect())
+    with opener.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw)
 
 
+def _validate_deepseek_destination(base_url: str) -> None:
+    """Не отправляем текст и ключ никому, кроме официального HTTPS API DeepSeek."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(base_url)
+    if (parts.scheme != "https" or parts.hostname != "api.deepseek.com"
+            or parts.username is not None or parts.password is not None
+            or parts.port not in (None, 443) or parts.path.rstrip("/") not in ("", "/v1")
+            or parts.query or parts.fragment):
+        raise ValueError("Для конспекта разрешён только официальный HTTPS API DeepSeek.")
+
+
 def probe_llm_service(cfg: LlmConfig | None = None, *, timeout: float = 2.5) -> dict[str, Any]:
-    """Проверяет доступность локальной Ollama / OpenAI-совместимого сервера и список моделей."""
+    """Показывает локальную конфигурацию без сетевого запроса и передачи ключа."""
     cfg = cfg or LlmConfig()
-    base = cfg.base_url.rstrip("/")
-    root = base[:-3] if base.endswith("/v1") else base
-
-    available: list[str] = []
-    reachable = False
-    provider = "openai-compatible"
-    error_note = ""
-
-    # 1. Проверка нативного эндпоинта Ollama (/api/tags)
     try:
-        tags_resp = _http_json(f"{root}/api/tags", api_key=cfg.api_key, timeout=timeout)
-        if isinstance(tags_resp, dict) and "models" in tags_resp:
-            reachable = True
-            provider = "ollama"
-            available = [
-                str(m.get("name") or m.get("model"))
-                for m in (tags_resp.get("models") or [])
-                if isinstance(m, dict) and (m.get("name") or m.get("model"))
-            ]
-    except Exception as exc:
-        error_note = str(exc)
-
-    # 2. Фоллбэк на стандартный OpenAI /v1/models
-    if not reachable:
-        try:
-            models_resp = _http_json(f"{base}/models", api_key=cfg.api_key, timeout=timeout)
-            if isinstance(models_resp, dict) and isinstance(models_resp.get("data"), list):
-                reachable = True
-                available = [
-                    str(m.get("id"))
-                    for m in models_resp["data"]
-                    if isinstance(m, dict) and m.get("id")
-                ]
-        except Exception as exc:
-            error_note = error_note or str(exc)
-
-    selected = cfg.model
-    if reachable and (available or provider == "ollama") and cfg.model not in available:
-        reachable = False
-        error_note = f"модель {cfg.model} не найдена; установите её в Ollama"
-
+        _validate_deepseek_destination(cfg.base_url)
+        configured = bool(cfg.api_key.strip())
+    except ValueError:
+        configured = False
     return {
-        "reachable": reachable,
-        "provider": provider,
+        "reachable": None,  # Связь и баланс не проверяются до запроса.
+        "configured": configured,
+        "provider": "deepseek",
         "base_url": cfg.base_url,
-        "localhost_only": cfg.is_localhost,
+        "localhost_only": False,
         "configured_model": cfg.model,
-        "selected_model": selected,
-        "available_models": available,
-        "note": (
-            f"Доступна модель {selected}"
-            if reachable
-            else f"Сервис LLM на {cfg.base_url} недоступен ({error_note or 'нет ответа'}); активен резервный локальный режим"
-        ),
+        "selected_model": cfg.model,
+        "available_models": [],
+        "note": ("Ключ DeepSeek задан; доступность и баланс не проверялись."
+                 if configured else "Укажите DEEPSEEK_API_KEY для создания конспекта."),
     }
 
 
@@ -237,22 +204,22 @@ def call_llm_json(
         "stream": False,
         "response_format": {"type": "json_object"},
     }
+    _validate_deepseek_destination(cfg.base_url)
+    if not cfg.api_key.strip():
+        raise RuntimeError("Не задан DEEPSEEK_API_KEY.")
+    body["thinking"] = {"type": "disabled"}
     try:
-        resp = _http_json(
-            url, method="POST", payload=body, api_key=cfg.api_key, timeout=cfg.timeout_sec
-        )
+        resp = _http_json(url, method="POST", payload=body, api_key=cfg.api_key, timeout=cfg.timeout_sec)
     except urllib.error.HTTPError as exc:
-        if exc.code == 400:
-            body.pop("response_format", None)
-            resp = _http_json(
-                url, method="POST", payload=body, api_key=cfg.api_key, timeout=cfg.timeout_sec
-            )
-        else:
-            raise
+        raise RuntimeError(f"DeepSeek API: ошибка HTTP {exc.code}. Проверьте ключ, баланс и настройки.") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RuntimeError("Не удалось связаться с DeepSeek API. Проверьте сеть и повторите запрос.") from exc
 
     choices = resp.get("choices") or []
     if not choices:
         raise RuntimeError("Пустой список choices в ответе LLM")
+    if choices[0].get("finish_reason") == "length":
+        raise ValueError("Ответ DeepSeek обрезан из-за ограничения длины; конспект не сохранён.")
     content = str((choices[0].get("message") or {}).get("content") or "")
     return _extract_json_object(content)
 
@@ -509,103 +476,6 @@ def _normalize_llm_payload(
     )
 
 
-def build_extractive_summary(
-    turns: list[dict[str, Any]],
-    *,
-    title: str = "",
-    known_terms: list[str] | None = None,
-) -> SummaryData:
-    """Автономный алгоритмический конспект (используется как мгновенный резерв без запущенной LLM)."""
-    entities = extract_academic_entities(turns, known_terms=known_terms)
-    matched_terms = entities.get("terms", [])
-
-    if not turns:
-        return SummaryData(
-            model_name="extractive-local (резервный режим)",
-            goal="В аудиозаписи не обнаружено распознанных реплик.",
-            entities=entities,
-            used_fallback=True,
-        )
-
-    first_text = str(turns[0].get("text", "")).strip()
-    first_sentence = re.split(r"(?<=[.!?])\s+", first_text)[0].strip()
-    if title and title.lower() not in first_sentence.lower():
-        goal = f"Тема занятия «{title}»: {first_sentence}"
-    else:
-        goal = first_sentence or f"Разбор материала записи «{title or 'Аудиозапись'}»."
-
-    # Выбираем наиболее содержательные реплики равномерно по ходу записи
-    scored: list[tuple[float, int, dict[str, Any]]] = []
-    for idx, u in enumerate(turns):
-        txt = str(u.get("text", "")).strip()
-        words = txt.split()
-        if len(words) < 4:
-            continue
-        term_bonus = sum(3.0 for t in matched_terms if t.lower()[:5] in txt.lower())
-        score = min(len(words), 45) + term_bonus
-        scored.append((score, idx, u))
-
-    if not scored:
-        scored = [(1.0, idx, u) for idx, u in enumerate(turns[:5])]
-
-    top_indices = sorted(idx for _, idx, _ in sorted(scored, reverse=True)[: min(6, len(scored))])
-    theses: list[ThesisItemData] = []
-    for idx in top_indices:
-        u = turns[idx]
-        sec = round(float(u.get("start_sec") or 0.0), 2)
-        raw_txt = str(u.get("text", "")).strip()
-        # Берём первые 1–2 предложения реплики для лаконичности тезиса
-        sents = re.split(r"(?<=[.!?])\s+", raw_txt)
-        concise = " ".join(sents[:2]).strip()
-        if len(concise) > 240:
-            concise = concise[:237].rstrip() + "…"
-        theses.append(
-            ThesisItemData(
-                seq_num=len(theses) + 1,
-                text=concise,
-                timecode_sec=sec,
-                timecode_formatted=f"[{fmt_ts(sec)}]",
-                confidence=0.95,
-                needs_review=False,
-            )
-        )
-
-    concepts: list[dict[str, str]] = []
-    for term in matched_terms[:8]:
-        context_sent = ""
-        for u in turns:
-            for sent in re.split(r"(?<=[.!?])\s+", str(u.get("text", ""))):
-                if term.lower()[:5] in sent.lower():
-                    context_sent = sent.strip()
-                    break
-            if context_sent:
-                break
-        concepts.append({
-            "term": term,
-            "definition": context_sent[:200] if context_sent else "Ключевой термин, рассмотренный в записи.",
-        })
-
-    tasks: list[str] = []
-    for u in turns:
-        for sent in re.split(r"(?<=[.!?])\s+", str(u.get("text", ""))):
-            low_s = sent.lower()
-            if any(h in low_s for h in _TASK_HINTS):
-                clean_s = sent.strip()
-                if clean_s and clean_s not in tasks:
-                    tasks.append(clean_s)
-
-    return SummaryData(
-        model_name="extractive-local (резервный режим)",
-        goal=goal,
-        key_concepts=concepts,
-        theses=theses,
-        tasks_decisions=tasks[:6],
-        self_check_questions=[],
-        entities=entities,
-        used_fallback=True,
-    )
-
-
 def _merge_partial_notes(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """Сохраняет порядок фрагментов и удаляет только точные повторы."""
     merged: dict[str, Any] = {"goal": "", "entities": {}}
@@ -644,21 +514,15 @@ def generate_summary_for_turns(
     require_llm: bool = False,
     diagnostics: dict[str, Any] | None = None,
 ) -> SummaryData:
-    """Генерирует подробный конспект через локальную LLM (или резервный контур)."""
+    """Генерирует подробный конспект исключительно через DeepSeek API."""
     cfg = cfg or LlmConfig()
     if not turns:
-        if require_llm:
-            raise ValueError("Нет распознанного текста для конспекта.")
-        return build_extractive_summary([], title=title, known_terms=known_terms)
+        raise ValueError("Нет распознанного текста для конспекта.")
+    _validate_deepseek_destination(cfg.base_url)
+    if not cfg.api_key.strip():
+        raise RuntimeError("Не задан DEEPSEEK_API_KEY; расшифровка доступна без конспекта.")
 
-    probe = probe_llm_service(cfg)
-    if not probe["reachable"]:
-        if require_llm:
-            raise RuntimeError(probe["note"])
-        log.info("LLM недоступна (%s) — формирую резервный алгоритмический конспект", probe["note"])
-        return build_extractive_summary(turns, title=title, known_terms=known_terms)
-
-    active_model = str(probe["selected_model"] or cfg.model)
+    active_model = cfg.model
     chunks = _turns_to_prompt_chunks(turns, max_chars=cfg.max_chunk_chars, include_timecodes=False)
     if diagnostics is not None:
         diagnostics.update(chunk_count=len(chunks), requests=[])
@@ -707,8 +571,6 @@ def generate_summary_for_turns(
             raw_json = _merge_partial_notes(partial_notes)
 
         return _normalize_llm_payload(raw_json, turns, model_name=active_model, known_terms=known_terms)
-    except Exception as exc:
-        if require_llm:
-            raise
-        log.warning("Ошибка генерации конспекта через LLM (%s) — использую резервный режим", exc)
-        return build_extractive_summary(turns, title=title, known_terms=known_terms)
+    except Exception:
+        # Ошибки API не подменяются локальной или экстрактивной генерацией.
+        raise

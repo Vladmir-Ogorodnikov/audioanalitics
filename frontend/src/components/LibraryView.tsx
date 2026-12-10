@@ -57,12 +57,14 @@ export const LibraryView: React.FC<Props> = ({
   const [speakers, setSpeakers] = useState("");
   const [diarize, setDiarize] = useState(true);
   const [alignWords, setAlignWords] = useState(true);
+  const [deepseekConsent, setDeepseekConsent] = useState(false);
   const [priority, setPriority] = useState(2);
   const [busy, setBusy] = useState(false);
 
   const pickFile = (picked: File | null) => {
     if (!picked) return;
     setFile(picked);
+    setDeepseekConsent(false);
     if (!title) {
       setTitle(picked.name.replace(/\.[^.]+$/, ""));
     }
@@ -80,10 +82,12 @@ export const LibraryView: React.FC<Props> = ({
       if (speakers.trim()) fd.append("num_speakers", speakers.trim());
       fd.append("diarize", String(diarize));
       fd.append("align_words", String(alignWords));
+      fd.append("deepseek_consent", String(deepseekConsent));
       await api.uploadRecording(fd);
       setFile(null);
       setTitle("");
       setShowOptions(false);
+      setDeepseekConsent(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
       onNotify("Запись добавлена в обработку.");
       onRefresh();
@@ -217,6 +221,20 @@ export const LibraryView: React.FC<Props> = ({
 
             <div style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
               Файл: {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} МБ)
+            </div>
+
+            <div className="consent-notice">
+              <label>
+                <input type="checkbox" checked={deepseekConsent} onChange={(e) => setDeepseekConsent(e.target.checked)} />
+                <span>Согласен на отправку текста расшифровки и меток говорящих в DeepSeek для создания конспекта.</span>
+              </label>
+              <p>
+                Аудиофайл в DeepSeek не отправляется; расшифровка может содержать личные данные.
+                Для вызова DeepSeek нужен интернет и API-ключ; услуга может быть платной.
+                Сроки и условия обработки определяются провайдером. Не отправляйте чувствительные данные без оснований.
+                {" "}<a href="https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html" target="_blank" rel="noreferrer">Условия DeepSeek</a>.
+                Без согласия будет создана только локальная расшифровка.
+              </p>
             </div>
 
             {showOptions && (

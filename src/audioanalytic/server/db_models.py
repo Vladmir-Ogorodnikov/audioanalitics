@@ -68,6 +68,8 @@ class Recording(Base):
     requested_speakers: Mapped[int | None] = mapped_column(Integer, nullable=True)
     diarize_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     align_words: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    summary_consent_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    summary_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     low_vram: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     pipeline_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")
     speed_preset: Mapped[str] = mapped_column(String(32), nullable=False, default="auto")

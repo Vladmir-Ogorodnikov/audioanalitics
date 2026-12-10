@@ -247,25 +247,25 @@ def test_auto_summary_failure_keeps_transcript_and_reports_error(tmp_path, monke
         language="ru", segments=[Segment(0.0, 4.0, "Исходная реплика для конспекта.", "Спикер 1")]))
     def fail(*a, **kw):
         assert kw.get("require_llm") is True
-        raise RuntimeError("Тестовая ошибка Ollama")
+        raise RuntimeError("Тестовая ошибка DeepSeek")
     monkeypatch.setattr(worker_module, "generate_summary_for_turns", fail)
     monkeypatch.setattr(app_module, "generate_summary_for_turns", fail)
     with TestClient(app) as client:
         wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1.0)
         with wav.open("rb") as f:
-            response = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo"},
+            response = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo", "deepseek_consent": "true"},
                                    files={"file": ("test.wav", f, "audio/wav")})
         rec_id = response.json()["id"]
         assert app.state.worker.process_one()
         detail = client.get(f"/api/v1/recordings/{rec_id}").json()
         assert detail["status"] == "completed"
         assert detail["summary"] is None
-        assert "Тестовая ошибка Ollama" in detail["stage_message"]
+        assert "Тестовая ошибка DeepSeek" in detail["stage_message"]
         assert detail["transcript"]["meta"]["stage_timings_sec"]["summary_sec"] >= 0
         assert "Исходная реплика" in detail["transcript"]["utterances"][0]["text"]
-        manual = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={})
+        manual = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={"deepseek_consent": True})
         assert manual.status_code == 502
-        assert "Тестовая ошибка Ollama" in manual.json()["detail"]
+        assert "Тестовая ошибка DeepSeek" in manual.json()["detail"]
 
 
 def test_upload_alignment_setting_is_persisted_and_passed_to_worker(tmp_path, monkeypatch):
@@ -330,3 +330,83 @@ def test_recording_dates_expose_sqlite_utc_and_preserve_aware_instants(tmp_path)
         parsed = RecordingSummaryItem.model_validate({**data,
             "created_at": datetime(2026, 12, 7, 8, 3, tzinfo=timezone(timedelta(hours=2)))})
         assert parsed.created_at == datetime(2026, 12, 7, 6, 3, tzinfo=timezone.utc)
+
+
+def test_deepseek_consent_required_for_auto_and_manual_summary(tmp_path, monkeypatch):
+    from audioanalytic.models import Segment, Transcript
+    from audioanalytic.server import worker as worker_module
+    from audioanalytic.summarizer import SummaryData, ThesisItemData
+    import importlib
+    app_module = importlib.import_module("audioanalytic.server.app")
+    app, settings = make_test_app(tmp_path)
+    settings.auto_summarize = True
+    calls = []
+    monkeypatch.setattr(worker_module, "simulate_transcription", lambda *a, **kw: Transcript(
+        language="ru", segments=[Segment(0.0, 1.0, "Частный текст", "Спикер 1")]))
+    def fake_summary(turns, **kwargs):
+        calls.append((turns, kwargs))
+        return SummaryData(model_name="deepseek-flash", goal="Тема", theses=[
+            ThesisItemData(seq_num=1, text="Конспект", timecode_sec=0, timecode_formatted="[00:00:00]")])
+    monkeypatch.setattr(worker_module, "generate_summary_for_turns", fake_summary)
+    monkeypatch.setattr(app_module, "generate_summary_for_turns", fake_summary)
+    wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1)
+    with TestClient(app) as client:
+        def upload(consent=None):
+            data = {"pipeline_mode": "demo", "title": "Секретное название"}
+            if consent is not None:
+                data["deepseek_consent"] = consent
+            with wav.open("rb") as f:
+                return client.post("/api/v1/recordings/upload", data=data,
+                                   files={"file": ("sample.wav", f, "audio/wav")}).json()["id"]
+        rec_id = upload()
+        with app.state.db_manager.SessionLocal() as db:
+            record = db.get(Recording, rec_id)
+            assert record.summary_consent_version is None
+            assert record.summary_consent_at is None
+        assert app.state.worker.process_one()
+        detail = client.get(f"/api/v1/recordings/{rec_id}").json()
+        assert detail["status"] == "completed" and detail["summary"] is None
+        assert "без согласия" in detail["stage_message"]
+        assert "Частный текст" in detail["transcript"]["utterances"][0]["text"]
+        assert not calls
+        for payload in ({}, {"deepseek_consent": False}):
+            assert client.post(f"/api/v1/recordings/{rec_id}/summarize", json=payload).status_code == 403
+        assert client.post(f"/api/v1/recordings/{rec_id}/summarize", json={"deepseek_consent": "true"}).status_code == 422
+        assert not calls
+        manual = client.post(f"/api/v1/recordings/{rec_id}/summarize", json={"deepseek_consent": True})
+        assert manual.status_code == 200
+        assert len(calls) == 1 and calls[-1][1]["title"] == ""
+        original_summary = client.get(f"/api/v1/recordings/{rec_id}").json()["summary"]
+        def fail_manual(*args, **kwargs):
+            raise RuntimeError("DeepSeek недоступен")
+        monkeypatch.setattr(app_module, "generate_summary_for_turns", fail_manual)
+        assert client.post(f"/api/v1/recordings/{rec_id}/summarize", json={"deepseek_consent": True}).status_code == 502
+        assert client.get(f"/api/v1/recordings/{rec_id}").json()["summary"] == original_summary
+        monkeypatch.setattr(app_module, "generate_summary_for_turns", fake_summary)
+        calls.clear()
+        rec2 = upload("true")
+        with app.state.db_manager.SessionLocal() as db:
+            record = db.get(Recording, rec2)
+            assert record.summary_consent_version == "deepseek-transcript-v1"
+            assert record.summary_consent_at is not None
+        assert app.state.worker.process_one()
+        assert len(calls) == 1 and calls[-1][1]["title"] == ""
+        assert client.get(f"/api/v1/recordings/{rec2}").json()["summary"] is not None
+
+
+def test_old_database_recordings_default_to_no_deepseek_consent(tmp_path, monkeypatch):
+    from sqlalchemy import inspect, text
+    from audioanalytic.server.database import DatabaseManager
+    settings = ServerSettings(data_dir=tmp_path, database_url=f"sqlite:///{(tmp_path / 'old-consent.db').as_posix()}")
+    monkeypatch.setenv("DATABASE_URL", settings.database_url)
+    cfg = AlembicConfig("alembic.ini")
+    command.upgrade(cfg, "0003_align_words")
+    db = DatabaseManager(settings)
+    with db.engine.begin() as conn:
+        conn.execute(text("INSERT INTO recordings (title, original_filename, file_format, original_path, created_at) "
+                          "VALUES ('Старая', 'old.wav', 'wav', 'old.wav', CURRENT_TIMESTAMP)"))
+    db.init_db()
+    assert {"summary_consent_version", "summary_consent_at"} <= {c["name"] for c in inspect(db.engine).get_columns("recordings")}
+    with db.engine.begin() as conn:
+        assert conn.execute(text("SELECT summary_consent_version, summary_consent_at FROM recordings")).first() == (None, None)
+    command.upgrade(cfg, "head")
