@@ -210,7 +210,6 @@ def test_web_pipeline_uses_one_fast_model_and_summary_export_requires_summary(tm
     from audioanalytic.models import Segment, Transcript
 
     app, settings = make_test_app(tmp_path)
-    settings.auto_summarize = False
     captured = []
 
     def fake_transcribe(path, cfg, progress):
@@ -242,7 +241,6 @@ def test_auto_summary_failure_keeps_transcript_and_reports_error(tmp_path, monke
     from audioanalytic.models import Segment, Transcript
 
     app, settings = make_test_app(tmp_path)
-    settings.auto_summarize = True
     monkeypatch.setattr(worker_module, "simulate_transcription", lambda *a, **kw: Transcript(
         language="ru", segments=[Segment(0.0, 4.0, "Исходная реплика для конспекта.", "Спикер 1")]))
     def fail(*a, **kw):
@@ -272,7 +270,6 @@ def test_upload_alignment_setting_is_persisted_and_passed_to_worker(tmp_path, mo
     import audioanalytic.server.worker as worker_module
     from audioanalytic.models import Segment, Transcript
     app, settings = make_test_app(tmp_path)
-    settings.auto_summarize = False
     seen = []
     def fake_transcribe(path, cfg, progress):
         seen.append(cfg.align_words)
@@ -338,11 +335,15 @@ def test_deepseek_consent_required_for_auto_and_manual_summary(tmp_path, monkeyp
     from audioanalytic.summarizer import SummaryData, ThesisItemData
     import importlib
     app_module = importlib.import_module("audioanalytic.server.app")
+    # При согласии полный конвейер больше не зависит от старого общего переключателя.
+    monkeypatch.setenv("AUDIOANALYTIC_AUTO_SUMMARIZE", "0")
     app, settings = make_test_app(tmp_path)
-    settings.auto_summarize = True
     calls = []
-    monkeypatch.setattr(worker_module, "simulate_transcription", lambda *a, **kw: Transcript(
-        language="ru", segments=[Segment(0.0, 1.0, "Частный текст", "Спикер 1")]))
+    seen_configs = []
+    def fake_transcription(path, cfg, progress):
+        seen_configs.append((cfg.diarize, cfg.align_words))
+        return Transcript(language="ru", segments=[Segment(0.0, 1.0, "Частный текст", "Спикер 1")])
+    monkeypatch.setattr(worker_module, "simulate_transcription", fake_transcription)
     def fake_summary(turns, **kwargs):
         calls.append((turns, kwargs))
         return SummaryData(model_name="deepseek-flash", goal="Тема", theses=[
@@ -366,6 +367,8 @@ def test_deepseek_consent_required_for_auto_and_manual_summary(tmp_path, monkeyp
         assert app.state.worker.process_one()
         detail = client.get(f"/api/v1/recordings/{rec_id}").json()
         assert detail["status"] == "completed" and detail["summary"] is None
+        assert detail["diarize_enabled"] is False and detail["align_words"] is False
+        assert seen_configs[-1] == (False, False)
         assert "без согласия" in detail["stage_message"]
         assert "Частный текст" in detail["transcript"]["utterances"][0]["text"]
         assert not calls
@@ -391,6 +394,7 @@ def test_deepseek_consent_required_for_auto_and_manual_summary(tmp_path, monkeyp
             assert record.summary_consent_at is not None
         assert app.state.worker.process_one()
         assert len(calls) == 1 and calls[-1][1]["title"] == ""
+        assert seen_configs[-1] == (False, False)
         assert client.get(f"/api/v1/recordings/{rec2}").json()["summary"] is not None
 
 
@@ -410,3 +414,19 @@ def test_old_database_recordings_default_to_no_deepseek_consent(tmp_path, monkey
     with db.engine.begin() as conn:
         assert conn.execute(text("SELECT summary_consent_version, summary_consent_at FROM recordings")).first() == (None, None)
     command.upgrade(cfg, "head")
+
+
+def test_default_disabled_alignment_is_respected_by_demo_pipeline(tmp_path):
+    app, _settings = make_test_app(tmp_path)
+    wav = generate_demo_lecture_wav(tmp_path / "sample.wav", duration_sec=1)
+    with TestClient(app) as client:
+        with wav.open("rb") as file:
+            response = client.post("/api/v1/recordings/upload", data={"pipeline_mode": "demo"},
+                                   files={"file": ("sample.wav", file, "audio/wav")})
+        assert response.status_code == 200
+        rec_id = response.json()["id"]
+        assert app.state.worker.process_one()
+        detail = client.get(f"/api/v1/recordings/{rec_id}").json()
+        assert detail["align_words"] is False and detail["diarize_enabled"] is False
+        assert detail["transcript"]["utterances"]
+        assert all(not u["words"] for u in detail["transcript"]["utterances"])

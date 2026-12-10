@@ -189,9 +189,16 @@ def simulate_transcription(
         _save("asr_partial", f"Чекпоинт части {ch_i + 1}/{n_chunks}")
 
     _save("asr_done", f"ASR завершён: {len(raw_segments)} сегментов")
-    say("Выравнивание по словам (±0,1 с)")
-    time.sleep(0.1)
-    _save("aligned", "Выравнивание по словам завершено")
+    if cfg.align_words:
+        say("Выравнивание по словам (демо)")
+        time.sleep(0.1)
+        _save("aligned", "Выравнивание по словам завершено")
+    else:
+        say("Пословное выравнивание отключено: используются таймкоды реплик")
+        for segment in raw_segments:
+            segment["words"] = []
+        ckpt.segments = list(raw_segments)
+        _save("aligned", "Пословное выравнивание отключено")
 
     if cfg.diarize:
         say("Диаризация спикеров")
