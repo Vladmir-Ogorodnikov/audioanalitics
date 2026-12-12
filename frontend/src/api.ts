@@ -42,11 +42,6 @@ export const api = {
       body: formData,
     }),
 
-  createDemoRecording: () =>
-    requestJson<RecordingSummary>("/api/v1/recordings/demo?priority=3", {
-      method: "POST",
-    }),
-
   retryRecording: (id: number) =>
     requestJson<RecordingSummary>(`/api/v1/recordings/${id}/retry`, {
       method: "POST",

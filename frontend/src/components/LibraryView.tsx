@@ -143,19 +143,6 @@ export const LibraryView: React.FC<Props> = ({
     }
   };
 
-  const handleDemo = async () => {
-    setBusy(true);
-    try {
-      await api.createDemoRecording();
-      onNotify("Демо-лекция добавлена в обработку.");
-      onRefresh();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDelete = async (e: React.MouseEvent, rec: RecordingSummary) => {
     e.stopPropagation();
     if (!window.confirm(`Удалить запись «${rec.title}»?`)) return;
@@ -211,14 +198,6 @@ export const LibraryView: React.FC<Props> = ({
           </div>
 
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              disabled={busy}
-              onClick={handleDemo}
-            >
-              Демо-запись
-            </button>
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -364,7 +343,7 @@ export const LibraryView: React.FC<Props> = ({
           <div className="empty-state">
             {searchQuery
               ? `По запросу «${searchQuery}» ничего не найдено.`
-              : "Записей пока нет. Загрузите аудиофайл или создайте демо-запись."}
+              : "Записей пока нет. Загрузите аудиофайл."}
           </div>
         ) : (
           recordings.map((rec) => {
