@@ -50,6 +50,20 @@ async function prepare() {
   return { user, calls };
 }
 
+test("empty library offers file upload without the demo action", () => {
+  const calls = [];
+  globalThis.fetch = (...args) => { calls.push(args); throw new Error("unexpected request"); };
+  render(React.createElement(LibraryView, {
+    recordings: [], searchQuery: "", onSearchChange() {}, onOpenRecording() {},
+    onRefresh() {}, onNotify() {}, onError(err) { throw new Error(err); },
+  }));
+  assert.ok(screen.getByRole("button", { name: "Выбрать файл" }));
+  assert.equal(screen.queryByRole("button", { name: "Демо-запись" }), null);
+  assert.match(screen.getByText(/Записей пока нет/).textContent, /Загрузите аудиофайл/);
+  assert.doesNotMatch(screen.getByText(/Записей пока нет/).textContent, /демо/i);
+  assert.equal(calls.length, 0);
+});
+
 test("agreement appears before upload and acceptance starts full pipeline with options off", async () => {
   const { user, calls } = await prepare();
   await user.click(screen.getByRole("button", { name: "Параметры" }));
