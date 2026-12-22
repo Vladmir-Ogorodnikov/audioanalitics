@@ -391,6 +391,38 @@ def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
     assert diag["requests"][0]["success"] is False
 
 
+def test_summary_prompts_request_slightly_shorter_but_detailed_output(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    from audioanalytic import summarizer
+
+    calls = []
+
+    def fake_llm(messages, cfg, *, model_name):
+        calls.append(messages)
+        return {"goal": "Тема", "theses": [{"text": f"Важное объяснение {len(calls)}."}]}
+
+    monkeypatch.setattr(summarizer, "call_llm_json", fake_llm)
+    text = "Объяснение важного определения и примера. " * 8
+
+    for max_chars, expects_multiple in [(1000, False), (100, True)]:
+        calls.clear()
+        summary = summarizer.generate_summary_for_turns(
+            [{"start_sec": 13, "speaker": "Спикер 1", "text": text}],
+            cfg=LlmConfig(max_chunk_chars=max_chars),
+        )
+        assert (len(calls) > 1) is expects_multiple
+        assert len(summary.theses) == len(calls)
+        for messages in calls:
+            system_prompt = messages[0]["content"].lower()
+            assert "подробный связный конспект" in system_prompt
+            assert "немного сжатее" in system_prompt
+            assert "основные мысли, важные объяснения и факты" in system_prompt
+            assert "не добавляй таймкоды, вопросы для самопроверки" in system_prompt
+            assert "[00:00:13]" not in messages[1]["content"]
+            if expects_multiple:
+                assert "подробно, но немного сжатее" in messages[1]["content"].lower()
+
+
 def test_summary_prompt_omits_timestamp_requests_and_questions(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
