@@ -323,7 +323,8 @@ def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
     assert len(calls) == 15
     assert len(result.theses) == 15
     assert result.theses[-1].text == "Подробный тезис номер 15."
-    assert all("подробн" in call[0]["content"].lower() for call in calls)
+    assert all("40–50%" in call[0]["content"] for call in calls)
+    assert all("40–50%" in call[1]["content"] for call in calls)
 
 
 def test_probe_only_checks_local_configuration_without_network(monkeypatch):
@@ -391,7 +392,7 @@ def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
     assert diag["requests"][0]["success"] is False
 
 
-def test_summary_prompts_request_slightly_shorter_but_detailed_output(monkeypatch):
+def test_summary_prompts_target_40_to_50_percent_without_cutting_important_details(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
 
@@ -399,7 +400,7 @@ def test_summary_prompts_request_slightly_shorter_but_detailed_output(monkeypatc
 
     def fake_llm(messages, cfg, *, model_name):
         calls.append(messages)
-        return {"goal": "Тема", "theses": [{"text": f"Важное объяснение {len(calls)}."}]}
+        return {"goal": "Тема", "theses": [{"text": f"Формула F = ma, число 42; объяснение {len(calls)}."}]}
 
     monkeypatch.setattr(summarizer, "call_llm_json", fake_llm)
     text = "Объяснение важного определения и примера. " * 8
@@ -411,16 +412,20 @@ def test_summary_prompts_request_slightly_shorter_but_detailed_output(monkeypatc
             cfg=LlmConfig(max_chunk_chars=max_chars),
         )
         assert (len(calls) > 1) is expects_multiple
-        assert len(summary.theses) == len(calls)
+        assert len(summary.theses) == len(calls)  # один запрос на часть, без обрезания
+        assert all("F = ma, число 42" in thesis.text for thesis in summary.theses)
         for messages in calls:
             system_prompt = messages[0]["content"].lower()
-            assert "подробный связный конспект" in system_prompt
-            assert "немного сжатее" in system_prompt
-            assert "основные мысли, важные объяснения и факты" in system_prompt
+            assert "содержательный связный конспект" in system_prompt
+            assert "40–50% от числа слов исходной расшифровки" in system_prompt
+            assert "40–50% числа слов этого фрагмента" in system_prompt
+            assert "не жёсткий предел" in system_prompt
+            for key_detail in ("важные объяснения", "определения", "формулы", "числа", "существенные примеры"):
+                assert key_detail in system_prompt
             assert "не добавляй таймкоды, вопросы для самопроверки" in system_prompt
             assert "[00:00:13]" not in messages[1]["content"]
             if expects_multiple:
-                assert "подробно, но немного сжатее" in messages[1]["content"].lower()
+                assert "40–50% его объёма" in messages[1]["content"]
 
 
 def test_summary_prompt_omits_timestamp_requests_and_questions(monkeypatch):
