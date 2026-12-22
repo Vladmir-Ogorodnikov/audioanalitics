@@ -323,8 +323,9 @@ def test_long_summary_keeps_details_and_uses_one_call_per_chunk(monkeypatch):
     assert len(calls) == 15
     assert len(result.theses) == 15
     assert result.theses[-1].text == "Подробный тезис номер 15."
-    assert all("40–50%" in call[0]["content"] for call in calls)
-    assert all("40–50%" in call[1]["content"] for call in calls)
+    assert all("ключевые темы и основные мысли" in call[0]["content"] for call in calls)
+    assert all("ключевые мысли этого фрагмента" in call[1]["content"] for call in calls)
+    assert all("40–50%" not in message["content"] for call in calls for message in call)
 
 
 def test_probe_only_checks_local_configuration_without_network(monkeypatch):
@@ -392,7 +393,7 @@ def test_summary_diagnostics_measure_calls_without_recording_text(monkeypatch):
     assert diag["requests"][0]["success"] is False
 
 
-def test_summary_prompts_target_40_to_50_percent_without_cutting_important_details(monkeypatch):
+def test_summary_prompts_focus_on_key_ideas_and_preserve_important_details(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     from audioanalytic import summarizer
 
@@ -417,15 +418,18 @@ def test_summary_prompts_target_40_to_50_percent_without_cutting_important_detai
         for messages in calls:
             system_prompt = messages[0]["content"].lower()
             assert "содержательный связный конспект" in system_prompt
-            assert "40–50% от числа слов исходной расшифровки" in system_prompt
-            assert "40–50% числа слов этого фрагмента" in system_prompt
-            assert "не жёсткий предел" in system_prompt
+            assert "ключевые темы и основные мысли" in system_prompt
+            assert "заметно короче расшифровки" in system_prompt
+            assert "не пересказывай запись почти дословно" in system_prompt
+            assert "40–50%" not in system_prompt
             for key_detail in ("важные объяснения", "определения", "формулы", "числа", "существенные примеры"):
                 assert key_detail in system_prompt
             assert "не добавляй таймкоды, вопросы для самопроверки" in system_prompt
             assert "[00:00:13]" not in messages[1]["content"]
+            assert "40–50%" not in messages[1]["content"]
             if expects_multiple:
-                assert "40–50% его объёма" in messages[1]["content"]
+                assert "ключевые мысли этого фрагмента" in messages[1]["content"]
+                assert "изложи их кратко" in messages[1]["content"]
 
 
 def test_summary_prompt_omits_timestamp_requests_and_questions(monkeypatch):
